@@ -33,3 +33,12 @@
 - `TourExecutionTelemetry` 在原执行步骤后观察虚实位置、速度、绝对方向变化、路径偏差、扫掠净空与 Reset 间隔。Gain 从原统计累加器读取位移和旋转注入总量。会话、实验组、运动模式及可选参与者编码可追溯。
 - `TourPredictionFeedback` 将已完成段的实际 Reset 与同段预测配对，更新有符号误差、MAE、Brier 分数、五个概率区间计数和 ECE。E 默认连续两个绝对误差达到 1 的有效段后，增加 10 个样本，上限 40。测试使用已知预测误差触发并验证增采样上限。实际 AutoPilot 结果单列，真实用户模型学习留待独立数据。
 - 隔离 Unity 编译和 `MuseumTourTelemetryChecks.Run` 退出 0，覆盖上述误差公式、校准、适应上限、运动与安全、Gain 和 Reset 间隔。A–E 实景回归再次全部通过，各 6 次 Reset、3/3 必访、36.00 仿真秒。B/C/D/E 最长决策分别约 60/588/592/614 ms。证据位于 `phase4-telemetry-checks.log` 和 `phase4-autopilot.log`。
+
+## Phase 5 集成和实验
+
+- 最终冻结的 Unity 源码通过隔离 C# 编译，Phase 1、CVaR、Phase 4 遥测测试和端到端 A–E harness 均以 Unity 2022.3.62f3 执行。原 OpenRDW 场景 AutoPilot smoke test 确认原场景 Avatar 继续推进。隔离副本外的未保存场景保持不动。
+- 最终三站 A–E 仍均为 6 次 Reset、3/3 必访和 36.00 仿真秒。最终 A–E 相同四站首版路线对照中，A 固定 8 次 Reset、48.05 秒和 40.799 m，B–E 切换为 Robot→History→Space，均 7 次 Reset、40.03 秒和 34.167 m。所有组零观察违规、覆盖率 1.0。各路线结果均经过安全和预算硬筛。C–E 没有进一步降低该任务的 Reset 数。四站 B 延迟最高约 0.245 秒，C–E 约 2.18 秒。
+- 最终 E 语义集成测试覆盖可选目标、显式必访目标、非法响应拒绝和过期响应取消。两次连续更新仅将最新意图应用于 POI 决策。额外试验展示合法安全顺序筛选：26 秒预算下所有剩余顺序会超时，因此 C–E 在提交首段前安全终止，A/B 保持第一版策略。
+- Python 集成 HTTP 测试最终为 7/7。本机静态模拟模型作为无凭证的真实服务适配测试已加入 `mock_experiment_provider.py`。汇总脚本通过五组、四站 A–E 和临时盲评表评分关联验证。
+- 验收产物保存在被忽略的 `Experiment Results/OpenRDW Extension Acceptance 2026-12-07`。原始 A–E JSONL、汇总 JSON 和三种语义试验日志均按批次分开。
+- 最终工作区源文件同步到隔离 Unity 验收副本。额外 C 组 26 秒限制测试在提交首段前拒绝完整路线，0 Reset，符合数值预测和预算硬约束。E 组测试专用阈值观察到连续高风险，在 POI 触发唯一一次风险语义请求。过期服务响应被客户端取消后，新请求生效，模型测试日志无 Windows 连接关闭异常。

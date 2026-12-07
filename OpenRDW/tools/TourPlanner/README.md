@@ -32,6 +32,6 @@ python -B -m unittest discover -s tools/TourPlanner -p test_server.py -v
 
 ## 比较路线
 
-1. 关闭 **Use LLM service** 和 **Optimize at POI arrivals**，运行一次固定顺序导览。
-2. 退出并重新进入 Play Mode。保持同一参观需求、时限及场地配置，勾选 **Optimize at POI arrivals**，运行自适应导览。两个试次使用相同的内置参观计划。
-3. 在 `Experiment Results/<时间戳>/` 中查看 `Tour-*.jsonl`。用路线段 ID 对照路线提交、Reset 开始与结束、POI 到达。`trial_end` 记录试次完成状态和 Reset 统计。
+1. 关闭 **Use LLM service**，保持同一参观需求、时限和场地配置。逐个运行 **A Fixed**、**B Legacy**、**C Expected**、**D CVaR** 和 **E Full**。每次先退出再重新进入 Play Mode。E 在需要语义修改时才请求服务，包括运行中点击 **Queue intent update**。
+2. 在 `Experiment Results/<时间戳>/` 查看 `Tour-*.jsonl`。用 `sessionId`、`decisionId` 和 `segmentId` 对照候选路线、提交、Reset、POI 到达和试次终态。
+3. 将选定试次的日志放入单独目录，运行 `python -B tools/TourPlanner/summarize_experiments.py "<实验目录>"`。评分 CSV 可传给 `--ratings`，表头为 `sessionId,semanticCoherence`，分数为 1 至 5。单位、指标口径和人工验收步骤见[验收报告](../../docs/development/OPENRDW_EXTENSION_ACCEPTANCE_REPORT.md)。

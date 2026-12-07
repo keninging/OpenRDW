@@ -148,6 +148,8 @@ internal sealed class TourExecutionTelemetry
 
     private float MeasureClearance(Vector2 from, Vector2 to)
     {
+        if (configuration.trackingSpacePoints == null || configuration.obstaclePolygons == null)
+            return 0f;
         float clearance = RDWClearance.MeasureStep(from, to, configuration.trackingSpacePoints, configuration.obstaclePolygons);
         return float.IsInfinity(clearance) || float.IsNaN(clearance) ? 0f : clearance;
     }

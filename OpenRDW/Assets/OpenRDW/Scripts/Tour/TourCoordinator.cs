@@ -25,6 +25,9 @@ public sealed class TourCoordinator : MonoBehaviour
     [SerializeField, Min(1)] private int highRiskObservationsRequired = 2;
     [SerializeField, Min(0)] private float highRiskExpectedResets = 1.5f;
     [SerializeField, Range(0, 1)] private float highRiskProbability = 0.8f;
+    [SerializeField, Min(1)] private int riskRefreshIntervalSeconds = 1;
+    [SerializeField, Min(1)] private int riskRefreshTimeoutSeconds = 2;
+    [SerializeField, Range(1, RDWPredictionSettings.MaximumSampleCount)] private int riskRefreshSamples = 10;
     [SerializeField] private TourOnlineAdaptationSettings adaptationSettings = new TourOnlineAdaptationSettings();
 
     public bool IsReadyToStart => plan != null && !started && !ended && isActiveAndEnabled;
@@ -309,7 +312,7 @@ public sealed class TourCoordinator : MonoBehaviour
         if (UsesDistribution)
         {
             decisionCancellation = new CancellationTokenSource();
-            StartCoroutine(DecideRemainingRoute(from, remaining, firstPoi, decisionCancellation.Token));
+            StartCoroutine(DecideRemainingRoute(from, remaining, firstPoi, decisionCancellation));
             return;
         }
 
@@ -321,8 +324,9 @@ public sealed class TourCoordinator : MonoBehaviour
     }
 
     private IEnumerator DecideRemainingRoute(string from, List<string> remaining, string firstPoi,
-        CancellationToken token)
+        CancellationTokenSource cancellation)
     {
+        var token = cancellation.Token;
         status = "Evaluating the remaining tour…";
         RDWRouteOptimizer.Decision decision = null;
         try
@@ -394,9 +398,20 @@ public sealed class TourCoordinator : MonoBehaviour
         }
         finally
         {
-            decisionCancellation?.Dispose();
-            decisionCancellation = null;
+            if (ReferenceEquals(decisionCancellation, cancellation))
+            {
+                decisionCancellation = null;
+                cancellation.Dispose();
+            }
         }
+    }
+
+    private void CancelRouteDecision()
+    {
+        var cancellation = decisionCancellation;
+        decisionCancellation = null;
+        cancellation?.Cancel();
+        cancellation?.Dispose();
     }
 
     private IEnumerator EvaluateRemainingRoutes(string from, List<string> remaining, string firstPoi,
@@ -464,11 +479,12 @@ public sealed class TourCoordinator : MonoBehaviour
         int revision, string reason, CancellationToken token, Action<TourPlan, RDWRouteOptimizer.Decision> complete)
     {
         ReportCandidates(from, decision, "before_replan");
+        string currentTheme = plan.theme.Trim();
         var request = new TourReplanRequest
         {
             task = planRequest, currentPoiId = from, visitedPoiIds = arrivalOrder.ToArray(),
             remainingRequiredPoiIds = planRequest.requiredPoiIds.Where(id => !visited.Contains(id)).ToArray(),
-            currentTheme = plan.theme.Trim().Substring(0, Math.Min(plan.theme.Trim().Length, TourReplanning.MaximumThemeLength)),
+            currentTheme = currentTheme.Substring(0, Math.Min(currentTheme.Length, TourReplanning.MaximumThemeLength)),
             currentVisitOrder = remaining.ToArray(), remainingTimeSeconds = RemainingBudget,
             userIntent = revisedIntent, userRequestedPoiIds = requestedPoiIds.Where(id => !visited.Contains(id)).ToArray(),
             candidateRisks = decision?.Candidates.Where(candidate => candidate.Prediction.Statistics != null)
@@ -608,7 +624,8 @@ public sealed class TourCoordinator : MonoBehaviour
             return;
 
         refreshRiskAfterReset = false;
-        nextProbeStep = step + Mathf.Max(1, Mathf.RoundToInt(configuration.targetFPS));
+        nextProbeStep = step + Mathf.Max(1, Mathf.RoundToInt(configuration.targetFPS *
+            Mathf.Clamp(riskRefreshIntervalSeconds, 1, 120)));
         RDWSnapshot snapshot;
         try
         {
@@ -623,9 +640,10 @@ public sealed class TourCoordinator : MonoBehaviour
         var settings = CopyPredictionSettings();
         probeCancellation = new CancellationTokenSource();
         var token = probeCancellation.Token;
-        var deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 2;
+        var deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * Mathf.Clamp(riskRefreshTimeoutSeconds, 1, 60);
+        int samples = Mathf.Clamp(riskRefreshSamples, 1, feedback.GetSampleCount(settings.SampleCount));
         riskProbe = Task.Run(() => RDWRouteEvaluator.Predict(snapshot, remaining, settings,
-            Math.Min(10, settings.SampleCount), token, deadline));
+            samples, token, deadline));
     }
 
     private void CancelRiskProbe(bool discardPendingRefresh = true)
@@ -657,7 +675,7 @@ public sealed class TourCoordinator : MonoBehaviour
             return;
 
         ended = true;
-        decisionCancellation?.Cancel();
+        CancelRouteDecision();
         CancelRiskProbe();
         CancelRequest();
         UnsubscribeFromReset();
@@ -794,7 +812,7 @@ public sealed class TourCoordinator : MonoBehaviour
 
     private void OnDisable()
     {
-        decisionCancellation?.Cancel();
+        CancelRouteDecision();
         CancelRiskProbe();
         CancelRequest();
         UnsubscribeFromReset();

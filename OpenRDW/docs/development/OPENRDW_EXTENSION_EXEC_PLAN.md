@@ -38,3 +38,25 @@ flowchart LR
 ## 阶段验收约束
 
 每阶段记录编译、算法断言、集成、第一版行为、数据一致性、隔离及耗时。Unity 场景运行、真实模型服务和受试者指标分别依据实际证据记录。代码不依据高层预测放宽原有物理安全控制。
+
+## 扩展后的执行链
+
+```mermaid
+flowchart LR
+    Start[开始或确认到达 POI] --> Snapshot[主线程获取独立状态与候选]
+    Snapshot --> Sample[后台执行完整路线样本与三个对照探针]
+    Sample --> Filter[连通访问序列与安全和预算硬筛选]
+    Filter --> Score[期望累计 Reset 和 CVaR]
+    Score --> Commit[通过校验后提交下一段]
+    Score --> Replan[E 组按条件请求语义修订]
+    Replan --> Check[验证 JSON、必访、连通性与预算]
+    Check --> Sample
+    Commit --> Live[原 AutoPilot、Redirector 和 Resetter]
+    Live --> Start
+    Live --> Metrics[执行观测及预测误差配对]
+    Metrics --> Sample
+    Live --> Probe[Reset 结束后刷新风险]
+    Probe --> Replan
+```
+
+后台任务只接收数值快照和只读路径。固定步 AutoPilot 在合法决策点等待求解或意图修订时保留实际位姿和游标。Reset 完成后的刷新独立采样，仅更新遥测与待处理标记。新增配置集中在博物馆场景的 `TourCoordinator` Inspector，原场景无需绑定组件。
