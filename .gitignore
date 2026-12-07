@@ -1,1 +1,25 @@
-*/Library
+# Unity generated files
+**/[Ll]ibrary/
+**/[Tt]emp/
+**/[Oo]bj/
+**/[Ll]ogs/
+**/[Uu]ser[Ss]ettings/
+**/[Bb]uild/
+**/[Bb]uilds/
+**/[Mm]emoryCaptures/
+**/[Rr]ecordings/
+**/[Bb]uildPlayerData/
+
+# IDE
+.vs/
+.idea/
+.vscode/
+.agents
+
+# Visual Studio generated files
+*.csproj
+*.sln
+*.user
+*.pidb
+*.pdb
+*.mdb

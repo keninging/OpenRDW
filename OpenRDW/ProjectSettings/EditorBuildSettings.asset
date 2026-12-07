@@ -8,4 +8,8 @@ EditorBuildSettings:
   - enabled: 1
     path: Assets/OpenRDW/Scenes/OpenRDW Scene.unity
     guid: c34e7a5b999447f47b3d87bb781a9054
-  m_configObjects: {}
+  m_configObjects:
+    Unity.XR.OpenVR.Settings: {fileID: 11400000, guid: 5da1e01df41ce49478e739298a808a70,
+      type: 2}
+    com.unity.xr.management.loader_settings: {fileID: 11400000, guid: 3ed18266486b4b8479aa3a25b0516e17,
+      type: 2}
