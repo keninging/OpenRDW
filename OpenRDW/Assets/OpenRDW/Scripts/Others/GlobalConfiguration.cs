@@ -41,6 +41,11 @@ public class GlobalConfiguration : MonoBehaviour
     [Tooltip("If load a directory which contains multiple command files for testing")]
     public bool multiCmdFiles = false;
 
+    [SerializeField]
+    private TourCoordinator tourCoordinator;
+
+    private MovementManager tourMovement;
+
     [Tooltip("If use targetFPS, otherwise use system time")]
     public bool useSimulationTime;
 
@@ -413,7 +418,7 @@ public class GlobalConfiguration : MonoBehaviour
         if (movementController == MovementController.AutoPilot)
         {
             //omit rendering process
-            if (runInBackstage)
+            if (runInBackstage && tourCoordinator == null)
             {
                 //disable trail drawing
                 drawRealTrail = false;
@@ -434,6 +439,13 @@ public class GlobalConfiguration : MonoBehaviour
                 if (readyToStart)
                     MakeOneStepCycle();
             }
+        }
+
+        // The tour request UI is active before the trial creates its scene views.
+        if (tourCoordinator != null && planeForAllAvatar == null)
+        {
+            UpdateUI();
+            return;
         }
 
         //change person view at runtime
@@ -605,10 +617,27 @@ public class GlobalConfiguration : MonoBehaviour
             return;
         if (networkingMode && !readyToStart)
             return;        
+        if (tourCoordinator != null && !experimentInProgress)
+        {
+            if (!tourCoordinator.IsReadyToStart)
+                return;
 
-        UpdateSimulatedTime();        
+            StartNextExperiment();
+        }
+
+        var tourRedirection = tourMovement != null ? tourMovement.redirectionManager : null;
+        bool wasInReset = tourRedirection != null && tourRedirection.inReset;
+        int resetEventVersion = tourRedirection != null ? tourRedirection.ResetEventVersion : 0;
+        UpdateSimulatedTime();
         MakeOneStepMovement();
-        MakeOneStepRedirection();        
+        MakeOneStepRedirection();
+
+        if (tourRedirection != null)
+        {
+            bool resetOccurred = wasInReset || tourRedirection.inReset ||
+                                 resetEventVersion != tourRedirection.ResetEventVersion;
+            tourCoordinator.OnAfterTourStep(tourMovement, resetOccurred);
+        }
 
         for (var id = 0; id < redirectedAvatars.Count; id++)
         {
@@ -665,6 +694,9 @@ public class GlobalConfiguration : MonoBehaviour
     {
         if (!experimentInProgress && experimentIterator < experimentSetups.Count)
         {
+            if (tourCoordinator != null && !tourCoordinator.IsReadyToStart)
+                return;
+
             StartNextExperiment();
         }
 
@@ -733,7 +765,8 @@ public class GlobalConfiguration : MonoBehaviour
         {
             var ra = redirectedAvatars[i];
             var mm = ra.GetComponent<MovementManager>();
-            mm.InitializeWaypointsPattern();
+            if (tourCoordinator == null || i != 0)
+                mm.InitializeWaypointsPattern();
             mm.initialConfiguration = initialConfigurations[i];
             var avatarInfo = mm.GetCurrentAvatarInfo();
             avatarList.Add(avatarInfo);            
@@ -1055,7 +1088,7 @@ public class GlobalConfiguration : MonoBehaviour
             var rm = redirectedAvatars[id].GetComponent<RedirectionManager>();
             
             //reload data from experimentSetups
-            mm.LoadData(id, avatarList[id]);            
+            mm.LoadData(id, avatarList[id], tourCoordinator != null && id == 0);
             mm.GenerateTrackingSpaceMesh(trackingSpacePoints, obstaclePolygons);
             
         }
@@ -1158,6 +1191,14 @@ public class GlobalConfiguration : MonoBehaviour
         {
             ShowOnlyOneAvatar(defaultId);
         }
+
+        if (tourCoordinator != null)
+        {
+            tourMovement = redirectedAvatars[0].GetComponent<MovementManager>();
+            avatarIsWalking = true;
+            statisticsLogger.BeginLogging();
+            tourCoordinator.OnTrialStarted(tourMovement);
+        }
     }
 
     //physical plane in overviewmode    
@@ -1225,6 +1266,15 @@ public class GlobalConfiguration : MonoBehaviour
         if (experimentIterator >= experimentSetups.Count)
             return;
 
+        if (tourCoordinator != null)
+        {
+            if (!experimentInProgress)
+                return;
+
+            tourCoordinator.OnTrialEnding(endState);
+            tourMovement = null;
+        }
+
         //HMD mode, press key R to be ready for the next trial
         if (movementController == MovementController.HMD)
             readyToStart = false;
@@ -1239,6 +1289,9 @@ public class GlobalConfiguration : MonoBehaviour
 
             // Disable Waypoint
             rm.targetWaypoint.gameObject.SetActive(false);
+            if (mm.IsTourTrial && rm.inReset)
+                rm.resetter?.DestroyHUD();
+
             // Disabling Redirectors
             rm.RemoveRedirector();
             rm.RemoveResetter();

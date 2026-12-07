@@ -4,7 +4,6 @@ using System.Collections;
 using System.Collections.Generic;
 
 public abstract class Resetter : MonoBehaviour {
-    private static float toleranceAngleError = 1;//Allowable angular error to prevent jamming
     [HideInInspector]
     public RedirectionManager redirectionManager;
 
@@ -58,78 +57,32 @@ public abstract class Resetter : MonoBehaviour {
     {
         var realPos = new Vector2(redirectionManager.currPosReal.x, redirectionManager.currPosReal.z);
         var realDir = new Vector2(redirectionManager.currDirReal.x, redirectionManager.currDirReal.z);
-        var polygons = new List<List<Vector2>>();
-        var trackingSpacePoints = simulationManager.generalManager.trackingSpacePoints;
-        var obstaclePolygons = simulationManager.generalManager.obstaclePolygons;
-        var userGameobjects = simulationManager.generalManager.redirectedAvatars;
-        
-        //collect polygons for collision checking
-        polygons.Add(trackingSpacePoints);
-        foreach (var obstaclePolygon in obstaclePolygons)
-            polygons.Add(obstaclePolygon);
+        GlobalConfiguration configuration = simulationManager.generalManager;
+        float buffer = redirectionManager.globalConfiguration.RESET_TRIGGER_BUFFER;
+        if (RDWPredictionMath.ApproachesPolygon(realPos, realDir, configuration.trackingSpacePoints, buffer))
+            return true;
 
-        var ifCollisionHappens = false;
-        foreach (var polygon in polygons)
+        foreach (var polygon in configuration.obstaclePolygons)
         {
-            for (int i = 0; i < polygon.Count; i++)
-            {
-                var p = polygon[i];
-                var q = polygon[(i + 1) % polygon.Count];
-                
-                //judge vertices of ploygons
-                if (IfCollideWithPoint(realPos, realDir, p))
-                {
-                    ifCollisionHappens = true;
-                    //Debug.Log("point reset true");
-                    break;
-                }
-                
-                //judge edge collision
-                if (Vector3.Cross(q - p, realPos - p).magnitude / (q - p).magnitude <= redirectionManager.globalConfiguration.RESET_TRIGGER_BUFFER//distance
-                    && Vector2.Dot(q - p, realPos - p) >= 0 && Vector2.Dot(p - q, realPos - q) >= 0//range
-                    )
-                {                    
-                    //if collide with border
-                    if (Mathf.Abs(Cross(q - p, realDir)) > 1e-3 && Mathf.Sign(Cross(q - p, realDir)) != Mathf.Sign(Cross(q - p, realPos - p)))
-                    {
-                        ifCollisionHappens = true;
-                        break;
-                    }
-                }
-            }
-            if (ifCollisionHappens)
-                break;
-        }        
-        
-        if (!ifCollisionHappens)
-        {//if collide with other avatars
-            foreach (var us in userGameobjects)
-            {                
-                //ignore self
-                if (us.Equals(gameObject))
-                    continue;
-                //collide with other avatars
-                if (IfCollideWithPoint(realPos, realDir, Utilities.FlattenedPos2D(us.GetComponent<RedirectionManager>().currPosReal)))
-                {
-                    ifCollisionHappens = true;                    
-                    break;
-                }
-            }
+            if (RDWPredictionMath.ApproachesPolygon(realPos, realDir, polygon, buffer))
+                return true;
         }
 
-        return ifCollisionHappens;
+        foreach (var user in configuration.redirectedAvatars)
+        {
+            if (user == gameObject)
+                continue;
+            if (IfCollideWithPoint(realPos, realDir, Utilities.FlattenedPos2D(user.GetComponent<RedirectionManager>().currPosReal)))
+                return true;
+        }
+        return false;
     }
 
     //if collide with vertices
     public bool IfCollideWithPoint(Vector2 realPos, Vector2 realDir, Vector2 obstaclePoint)
     {
-        //judge point, if the avatar will walks into a circle obstacle
-        var pointAngle = Vector2.Angle(obstaclePoint - realPos, realDir);
-        return (obstaclePoint - realPos).magnitude <= redirectionManager.globalConfiguration.RESET_TRIGGER_BUFFER && pointAngle < 90 - toleranceAngleError;
-    }
-    private float Cross(Vector2 a, Vector2 b)
-    {
-        return a.x * b.y - a.y * b.x;
+        return RDWPredictionMath.ApproachesPoint(realPos, realDir, obstaclePoint,
+            redirectionManager.globalConfiguration.RESET_TRIGGER_BUFFER);
     }
 
     

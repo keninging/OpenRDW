@@ -48,6 +48,14 @@ public class MovementManager : MonoBehaviour {
     public bool ifInvalid;//if this avatar becomes invalid (stay at the same position for a long time, exceeds the given time)
     [HideInInspector]
     public bool ifMissionComplete;//If finish this given path
+
+    public bool IsTourTrial { get; private set; }
+    public TourSegment TourSegment { get; private set; }
+    public float TourPlannedDistance { get; private set; }
+    public bool ShouldHoldTourMovement => IsTourTrial && (TourSegment == null || tourSegmentReached);
+
+    private bool tourSegmentReached;
+
     [HideInInspector]
     public HeadFollower headFollower;//headFollower
 
@@ -139,13 +147,84 @@ public class MovementManager : MonoBehaviour {
         if (ifInvalid)
             return;
 
-        UpdateSimulatedWaypointIfRequired();
+        if (!IsTourTrial)
+            UpdateSimulatedWaypointIfRequired();
         simulatedWalker.UpdateSimulatedWalker();
         if (IfInvalidData())
         {
             Debug.LogError(string.Format("InvalidData! experimentIterator = {0}, userid = {1}", generalManager.experimentIterator, avatarId));
             ifInvalid = true;            
         }
+    }
+
+    public bool TrySetTourSegment(TourSegment segment)
+    {
+        if (!IsTourTrial || !generalManager.experimentInProgress || ifInvalid || ifMissionComplete ||
+            redirectionManager.inReset || segment == null || string.IsNullOrEmpty(segment.TargetPoiId) ||
+            segment.Waypoints == null || segment.Waypoints.Count == 0 ||
+            (TourSegment != null && (!tourSegmentReached || segment.Id <= TourSegment.Id)))
+        {
+            return false;
+        }
+
+        var segmentPoints = new List<Vector2>(segment.Waypoints.Count);
+        var previousPoint = Utilities.FlattenedPos2D(redirectionManager.headTransform.position);
+        var segmentDistance = 0f;
+        foreach (var point in segment.Waypoints)
+        {
+            if (float.IsNaN(point.x) || float.IsNaN(point.y) || float.IsInfinity(point.x) || float.IsInfinity(point.y))
+                return false;
+
+            segmentDistance += Vector2.Distance(previousPoint, point);
+            segmentPoints.Add(point);
+            previousPoint = point;
+        }
+
+        waypoints = segmentPoints;
+        waypointIterator = 0;
+        tourSegmentReached = false;
+        TourSegment = segment;
+        TourPlannedDistance += segmentDistance;
+        SetWaypointPosition(waypoints[0]);
+        redirectionManager.targetWaypoint.gameObject.SetActive(true);
+        return true;
+    }
+
+    // The coordinator calls this after redirection, only on steps that did not execute a reset.
+    public bool TryAdvanceTourWaypoint()
+    {
+        if (!IsTourTrial || !generalManager.experimentInProgress || ifInvalid || ifMissionComplete ||
+            TourSegment == null || tourSegmentReached || redirectionManager.inReset || redirectionManager.ifJustEndReset)
+        {
+            return false;
+        }
+
+        var position = Utilities.FlattenedPos2D(redirectionManager.headTransform.position);
+        var threshold = generalManager.distanceToWaypointThreshold;
+        if (!(Vector2.Distance(position, waypoints[waypointIterator]) < threshold))
+            return false;
+
+        if (waypointIterator < waypoints.Count - 1)
+        {
+            waypointIterator++;
+            SetWaypointPosition(waypoints[waypointIterator]);
+            return false;
+        }
+
+        tourSegmentReached = true;
+        return true;
+    }
+
+    public void AbortTourTrial()
+    {
+        if (IsTourTrial && generalManager.experimentInProgress)
+            ifInvalid = true;
+    }
+
+    private void SetWaypointPosition(Vector2 point)
+    {
+        var target = redirectionManager.targetWaypoint;
+        target.position = Utilities.UnFlatten(point, target.position.y);
     }
 
     void InstantiateSimulationPrefab()
@@ -210,6 +289,8 @@ public class MovementManager : MonoBehaviour {
     //get next waypoint
     public void UpdateWaypoint()
     {
+        if (IsTourTrial)
+            return;
 
         //Debug.Log(string.Format("waypoint: {0}/{1}", waypointIterator, waypoints.Count));
         if (waypointIterator == waypoints.Count - 1)
@@ -219,7 +300,7 @@ public class MovementManager : MonoBehaviour {
         else
         {
             waypointIterator++;
-            redirectionManager.targetWaypoint.position = new Vector3(waypoints[waypointIterator].x, redirectionManager.targetWaypoint.position.y, waypoints[waypointIterator].y);
+            SetWaypointPosition(waypoints[waypointIterator]);
         }
     }
 
@@ -327,7 +408,7 @@ public class MovementManager : MonoBehaviour {
     }
 
     //need to reload data for each trial
-    public void LoadData(int avatarId, AvatarInfo avatar) {
+    public void LoadData(int avatarId, AvatarInfo avatar, bool isTourTrial = false) {
         var rm = redirectionManager;
         this.avatarId = avatarId;
         rm.redirectorType = avatar.redirector;
@@ -354,10 +435,15 @@ public class MovementManager : MonoBehaviour {
 
         ifInvalid = false;
         ifMissionComplete = false;
+        IsTourTrial = isTourTrial;
+        TourSegment = null;
+        TourPlannedDistance = 0f;
+        tourSegmentReached = false;
 
-        float sumOfDistances, sumOfRotations;
-        //Set virtual path
-        waypoints = GetRealWaypoints(waypoints, initialConfiguration.initialPosition, initialConfiguration.initialForward, out sumOfDistances, out sumOfRotations);
+        // Tour routes arrive in world coordinates after the trial has initialized.
+        waypoints = isTourTrial
+            ? new List<Vector2>()
+            : GetRealWaypoints(waypoints, initialConfiguration.initialPosition, initialConfiguration.initialForward, out _, out _);
 
         InstantiateSimulationPrefab();
 
@@ -368,7 +454,8 @@ public class MovementManager : MonoBehaviour {
         redirectionManager.priority = this.avatarId;
 
         // Set First Waypoint Position and Enable It
-        redirectionManager.targetWaypoint.position = new Vector3(waypoints[0].x, redirectionManager.targetWaypoint.position.y, waypoints[0].y);
+        if (!isTourTrial)
+            SetWaypointPosition(waypoints[0]);
         waypointIterator = 0;
         accumulatedWaypointTime = 0;
 
@@ -382,7 +469,7 @@ public class MovementManager : MonoBehaviour {
         // Setup Trail Drawing
         redirectionManager.trailDrawer.enabled = true;
         // Enable Waypoint
-        redirectionManager.targetWaypoint.gameObject.SetActive(true);
+        redirectionManager.targetWaypoint.gameObject.SetActive(!isTourTrial);
 
         // Resetting User and World Positions and Orientations
         transform.position = Vector3.zero;

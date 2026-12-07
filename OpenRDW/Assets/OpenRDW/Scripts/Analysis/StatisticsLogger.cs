@@ -557,8 +557,12 @@ public class StatisticsLogger : MonoBehaviour {
             us.experimentEndingTime = globalConfiguration.GetTime();
             us.executeEndingTime = DateTime.Now.Ticks;
 
-            us.virtualWayDistance = 0;
-            var waypoints = globalConfiguration.redirectedAvatars[i].GetComponent<MovementManager>().waypoints;
+            var movementManager = globalConfiguration.redirectedAvatars[i].GetComponent<MovementManager>();
+            us.virtualWayDistance = movementManager.TourPlannedDistance;
+            if (movementManager.IsTourTrial)
+                continue;
+
+            var waypoints = movementManager.waypoints;
             for (int j = 0; j < waypoints.Count - 1; j++)
                 us.virtualWayDistance += (waypoints[j + 1] - waypoints[j]).magnitude;
         }
@@ -861,6 +865,20 @@ public class StatisticsLogger : MonoBehaviour {
             }
         }
     }
+    public int GetResetCount(int avatarId)
+    {
+        return avatarStatistics != null && avatarId >= 0 && avatarId < avatarStatistics.Count
+            ? (int)avatarStatistics[avatarId].resetCount
+            : 0;
+    }
+
+    public float GetVirtualDistanceTravelled(int avatarId)
+    {
+        return avatarStatistics != null && avatarId >= 0 && avatarId < avatarStatistics.Count
+            ? avatarStatistics[avatarId].sumOfVirtualDistanceTravelled
+            : 0f;
+    }
+
     public bool IfResetCountExceedLimit(int id) {
         return avatarStatistics[id].resetCount > MaxResetCount;
     }

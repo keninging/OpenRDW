@@ -10,10 +10,6 @@ public class SimulatedWalker : MonoBehaviour {
     [HideInInspector]
     public MovementManager movementManager;
 
-    const float MINIMUM_DISTANCE_TO_WAYPOINT_FOR_ROTATION = 0.0001f;
-    const float ROTATIONAL_ERROR_ACCEPTED_IN_DEGRESS = 1;// If user's angular deviation from target is more than this value, we won't move (until we face the target better) - If you go low sometimes it can stop close to target
-    const float EXTRA_WALK_TO_ENSURE_RESET = 0.01f;
-
     private void Awake()
     {
         globalConfiguration = GetComponentInParent<GlobalConfiguration>();
@@ -37,8 +33,8 @@ public class SimulatedWalker : MonoBehaviour {
             {                
                 if (!redirectionManager.inReset)
                 {                    
-                    if (!redirectionManager.resetter.IfCollisionHappens()) {
-                        if (movementManager.pathSeedChoice == PathSeedChoice.RealUserPath) {
+                    if (!movementManager.ShouldHoldTourMovement && !redirectionManager.resetter.IfCollisionHappens()) {
+                        if (!movementManager.IsTourTrial && movementManager.pathSeedChoice == PathSeedChoice.RealUserPath) {
                             GetPosDirAndSet();
                         }
                         else{
@@ -78,56 +74,32 @@ public class SimulatedWalker : MonoBehaviour {
         if (dir.magnitude != 0)
             transform.forward = Utilities.UnFlatten(dir);
     }
-    //turn to target then walk to target
     public void TurnAndWalkToWaypoint()
     {
-        Vector3 userToTargetVectorFlat;
-        float rotationToTargetInDegrees;
-        GetDistanceAndRotationToWaypoint(out rotationToTargetInDegrees, out userToTargetVectorFlat);
-        
-        RotateIfNecessary(rotationToTargetInDegrees, userToTargetVectorFlat);
-        GetDistanceAndRotationToWaypoint(out rotationToTargetInDegrees, out userToTargetVectorFlat);
-    
-        WalkIfPossible(rotationToTargetInDegrees, userToTargetVectorFlat);
-
+        GetDistanceAndRotationToWaypoint(out float angle, out Vector3 toTarget);
+        RotateIfNecessary(angle, toTarget);
+        WalkIfPossible(angle, toTarget);
     }
 
     public void RotateIfNecessary(float rotationToTargetInDegrees, Vector3 userToTargetVectorFlat)
     {
-        // Handle Rotation To Waypoint
-        float rotationToApplyInDegrees = Mathf.Sign(rotationToTargetInDegrees) * Mathf.Min(redirectionManager.GetDeltaTime() * globalConfiguration.rotationSpeed, Mathf.Abs(rotationToTargetInDegrees));
-
-        // Preventing Rotation When At Waypoint By Checking If Distance Is Sufficient        
-        if (userToTargetVectorFlat.magnitude > MINIMUM_DISTANCE_TO_WAYPOINT_FOR_ROTATION)
-            transform.Rotate(Vector3.up, rotationToApplyInDegrees, Space.World);
+        float rotation = RDWPredictionMath.WalkerRotation(rotationToTargetInDegrees, userToTargetVectorFlat,
+            redirectionManager.GetDeltaTime(), globalConfiguration.rotationSpeed);
+        if (rotation != 0f)
+            RotateInPlace(rotation);
     }
 
-    // Rotates rightward in place    
     public void RotateInPlace(float rotateAngle)
     {
         transform.Rotate(Vector3.up, rotateAngle, Space.World);
     }
 
-    
-
     public void WalkIfPossible(float rotationToTargetInDegrees, Vector3 userToTargetVectorFlat)
     {
-        // Handle Translation To Waypoint
-        // Luckily once we get near enough to the waypoint, the following condition stops us from shaking in place        
-        if (Mathf.Abs(rotationToTargetInDegrees) < ROTATIONAL_ERROR_ACCEPTED_IN_DEGRESS)
-        {
-            
-            // Ensuring we don't overshoot the waypoint, and we don't go out of boundary
-            
-            float distanceToTravel = Mathf.Min(redirectionManager.GetDeltaTime() * globalConfiguration.translationSpeed, userToTargetVectorFlat.magnitude);
-            //Debug.Log("distanceToTravel:" + distanceToTravel + ", redirectionManager.GetDeltaTime():" + redirectionManager.GetDeltaTime());
-            transform.Translate(distanceToTravel * Utilities.FlattenedPos3D(redirectionManager.currDir).normalized, Space.World);            
-        }
-        else
-        {//do nothing
-            //Debug.Log("Not Travelling");
-            //Debug.Log("rotationToWaypointInDegrees: " + rotationToWaypointInDegrees);
-        }
+        float distance = RDWPredictionMath.WalkerTranslation(rotationToTargetInDegrees, userToTargetVectorFlat,
+            redirectionManager.GetDeltaTime(), globalConfiguration.translationSpeed);
+        if (distance > 0f)
+            transform.Translate(distance * Utilities.FlattenedPos3D(redirectionManager.currDir).normalized, Space.World);
     }
 
     //get rotation and translation vector

@@ -1,0 +1,134 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using UnityEngine;
+
+public interface ITourPlanner
+{
+    System.Collections.IEnumerator Request(TourPlanRequest request, Action<TourPlan, string> onComplete,
+        CancellationToken cancellationToken);
+}
+
+public sealed class FixedTourPlanner : ITourPlanner
+{
+    public System.Collections.IEnumerator Request(TourPlanRequest request, Action<TourPlan, string> onComplete,
+        CancellationToken cancellationToken)
+    {
+        if (!cancellationToken.IsCancellationRequested)
+        {
+            onComplete(new TourPlan
+            {
+                theme = "AI, robotics and space",
+                selectedOptionalPoiIds = Array.Empty<string>(),
+                visitOrder = new[] { "AI_01", "ROBOT_01", "SPACE_01" }
+            }, null);
+        }
+        yield break;
+    }
+}
+
+public sealed class NetworkTourPlanner : ITourPlanner
+{
+    private readonly string endpoint;
+    private readonly int timeoutSeconds;
+
+    public NetworkTourPlanner(string endpoint, int timeoutSeconds = HttpTourPlanner.DefaultTimeoutSeconds)
+    {
+        this.endpoint = endpoint;
+        this.timeoutSeconds = timeoutSeconds;
+    }
+
+    public System.Collections.IEnumerator Request(TourPlanRequest request, Action<TourPlan, string> onComplete,
+        CancellationToken cancellationToken)
+    {
+        return HttpTourPlanner.Request(endpoint, request, onComplete, cancellationToken, timeoutSeconds);
+    }
+}
+
+internal static class TourPlanning
+{
+    private static readonly float[] SpeedMultipliers = { 0.9f, 1f, 1.1f };
+
+    public static bool TryValidate(TourMap map, TourPlanRequest request, TourPlan plan, float speed, out string error)
+    {
+        error = "The planner must return a theme, optional exhibits and a visit order starting at the first POI.";
+        if (plan == null || string.IsNullOrWhiteSpace(plan.theme) || plan.selectedOptionalPoiIds == null ||
+            plan.visitOrder == null || plan.visitOrder.Length == 0 || plan.visitOrder[0] != request.firstPoiId)
+            return false;
+
+        var expected = new HashSet<string>(request.requiredPoiIds, StringComparer.Ordinal);
+        foreach (var id in plan.selectedOptionalPoiIds)
+        {
+            if (!map.TryGetPoi(id, out var poi) || poi.required || !expected.Add(id))
+            {
+                error = "The plan has an invalid or duplicate optional POI.";
+                return false;
+            }
+        }
+
+        var from = TourMap.EntranceId;
+        float length = 0;
+        foreach (var id in plan.visitOrder)
+        {
+            if (!expected.Remove(id) || !map.TryGetRoute(from, id, out var points))
+            {
+                error = "The visit order has an unexpected, repeated or unreachable POI.";
+                return false;
+            }
+
+            length += map.GetRouteLength(from, points);
+            from = id;
+        }
+
+        if (expected.Count > 0)
+        {
+            error = "The visit order omits one or more selected exhibits.";
+            return false;
+        }
+
+        if (speed <= 0 || length / speed > request.timeBudgetSeconds)
+        {
+            error = "The estimated walking time exceeds the requested budget.";
+            return false;
+        }
+
+        error = null;
+        return true;
+    }
+
+    public static void EvaluateOrders(TourMap map, string from, List<string> remaining, RDWSnapshot snapshot,
+        Action<string[], RDWRouteEvaluation[], double> report)
+    {
+        var order = new string[remaining.Count];
+        var segments = new IReadOnlyList<Vector2>[remaining.Count];
+        var used = new HashSet<string>(StringComparer.Ordinal);
+
+        void Evaluate(string origin, int index)
+        {
+            if (index == order.Length)
+            {
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                var evaluations = new RDWRouteEvaluation[SpeedMultipliers.Length];
+                for (int i = 0; i < evaluations.Length; i++)
+                    evaluations[i] = RDWRouteEvaluator.Evaluate(snapshot, segments, SpeedMultipliers[i]);
+
+                report((string[])order.Clone(), evaluations, timer.Elapsed.TotalMilliseconds);
+                return;
+            }
+
+            foreach (var id in remaining)
+            {
+                if (used.Contains(id) || !map.TryGetRoute(origin, id, out var points))
+                    continue;
+
+                used.Add(id);
+                order[index] = id;
+                segments[index] = points;
+                Evaluate(id, index + 1);
+                used.Remove(id);
+            }
+        }
+
+        Evaluate(from, 0);
+    }
+}

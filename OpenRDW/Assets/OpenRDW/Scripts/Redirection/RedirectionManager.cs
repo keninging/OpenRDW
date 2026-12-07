@@ -69,6 +69,11 @@ public class RedirectionManager : MonoBehaviour {
     [HideInInspector]
     public bool inReset = false;
 
+    public int ResetEventVersion { get; private set; }
+    public float SamePositionTime => samePosTime;
+    public event System.Action<RedirectionManager> ResetStarted;
+    public event System.Action<RedirectionManager> ResetEnded;
+
     [HideInInspector]
     public bool ifJustEndReset = false;//if just finishes reset, if true, execute redirection once then judge if reset, Prevent infinite loops
 
@@ -251,6 +256,7 @@ public class RedirectionManager : MonoBehaviour {
         UpdateCurrentUserState();
         inReset = false;
         ifJustEndReset = true;
+        ResetEventVersion = 0;
     }
     public void UpdateRedirectionTime() {
         if (!inReset)
@@ -268,7 +274,11 @@ public class RedirectionManager : MonoBehaviour {
         if (globalConfiguration.networkingMode && movementManager.avatarId != networkManager.avatarId)
             return;
 
-        if (currPos.Equals(prevPos))
+        if (movementManager.IsTourTrial && (inReset || movementManager.ShouldHoldTourMovement))
+        {
+            samePosTime = 0;
+        }
+        else if (currPos.Equals(prevPos))
         {
             //used in auto simulation mode and there are unfinished waypoints
             if (globalConfiguration.movementController == GlobalConfiguration.MovementController.AutoPilot && !movementManager.ifMissionComplete)
@@ -441,6 +451,8 @@ public class RedirectionManager : MonoBehaviour {
         //Debug.Log("OnResetTrigger");
         //record one reset operation
         globalConfiguration.statisticsLogger.Event_Reset_Triggered(movementManager.avatarId);
+        ResetEventVersion++;
+        ResetStarted?.Invoke(this);
     }
 
     public void OnResetEnd()
@@ -448,6 +460,8 @@ public class RedirectionManager : MonoBehaviour {
         resetter.EndReset();
         inReset = false;
         ifJustEndReset = true;
+        ResetEventVersion++;
+        ResetEnded?.Invoke(this);
     }
 
     public void RemoveRedirector()

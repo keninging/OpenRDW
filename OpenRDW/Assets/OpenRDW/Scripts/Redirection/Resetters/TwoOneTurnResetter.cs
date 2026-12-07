@@ -35,23 +35,15 @@ public class TwoOneTurnResetter : Resetter {
     }
 
     public override void InjectResetting()
-    {        
-        if (Mathf.Abs(overallInjectedRotation) < 180)
-        {
-            float remainingRotation = redirectionManager.deltaDir > 0 ? 180 - overallInjectedRotation : -180 - overallInjectedRotation; // The idea is that we're gonna keep going in this direction till we reach objective
-            if (Mathf.Abs(remainingRotation) < Mathf.Abs(redirectionManager.deltaDir)|| requiredRotateAngle==0)
-            {
-                InjectRotation(remainingRotation);
-                redirectionManager.OnResetEnd();
-                overallInjectedRotation += remainingRotation;
-            }
-            else
-            {
-                InjectRotation(redirectionManager.deltaDir);
-                overallInjectedRotation += redirectionManager.deltaDir;
-            }
-        }
-        //Debug.Log("requiredRotateAngle:" + requiredRotateAngle + "; overallInjectedRotation:" + overallInjectedRotation);
+    {
+        if (!RDWPredictionMath.TryGetResetInjection(overallInjectedRotation, requiredRotateAngle,
+            redirectionManager.deltaDir, out float rotation, out bool complete))
+            return;
+
+        InjectRotation(rotation);
+        overallInjectedRotation += rotation;
+        if (complete)
+            redirectionManager.OnResetEnd();
     }
 
 
@@ -63,19 +55,9 @@ public class TwoOneTurnResetter : Resetter {
     }    
     public override void SimulatedWalkerUpdate()
     {
-        // Act is if there's some dummy target a meter away from you requiring you to rotate        
-        var rotateAngle = redirectionManager.GetDeltaTime() * redirectionManager.globalConfiguration.rotationSpeed;
-
-        //finish rotating
-        if (rotateAngle >= requiredRotateAngle)
-        {
-            rotateAngle = requiredRotateAngle;            
-            requiredRotateAngle = 0;
-        }
-        else {
-            requiredRotateAngle -= rotateAngle;
-        }        
-        redirectionManager.simulatedWalker.RotateInPlace(rotateAngle);    
+        float rotation = RDWPredictionMath.ResetWalkerRotation(ref requiredRotateAngle,
+            redirectionManager.GetDeltaTime(), redirectionManager.globalConfiguration.rotationSpeed);
+        redirectionManager.simulatedWalker.RotateInPlace(rotation);
     }
 
 }
