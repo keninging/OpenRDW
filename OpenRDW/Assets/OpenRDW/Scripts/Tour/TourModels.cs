@@ -39,6 +39,35 @@ public sealed class TourPlan
     public string[] visitOrder;
 }
 
+[Serializable]
+public sealed class TourReplanRequest
+{
+    public TourPlanRequest task;
+    public string currentPoiId;
+    public string[] visitedPoiIds = Array.Empty<string>();
+    public string[] remainingRequiredPoiIds = Array.Empty<string>();
+    public string currentTheme;
+    public string[] currentVisitOrder = Array.Empty<string>();
+    public float remainingTimeSeconds;
+    public TourCandidateRisk[] candidateRisks = Array.Empty<TourCandidateRisk>();
+    public string userIntent;
+    public string[] userRequestedPoiIds = Array.Empty<string>();
+    public string reason;
+}
+
+[Serializable]
+public sealed class TourCandidateRisk
+{
+    public string nextPoiId;
+    public string[] order;
+    public float expectedResetCount;
+    public float resetProbability;
+    public float cvar;
+    public float minimumClearance;
+    public float predictedSeconds;
+    public bool feasible;
+}
+
 public sealed class TourSegment
 {
     public int Id { get; }

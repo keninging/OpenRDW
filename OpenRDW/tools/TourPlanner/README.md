@@ -18,6 +18,18 @@ python .\tools\TourPlanner\server.py
 
 `TourCoordinator` 默认等待 65 秒，给后端的 60 秒超时留出传输时间。需要延长后端超时时，在 Inspector 同步调整 **Planner Timeout Seconds**。旧的 `OPENAI_BASE_URL`、`OPENAI_MODEL`、`OPENAI_API_KEY` 配置也可使用。设置 `MLLM_*` 的地址、模型或密钥时，后端从同一组读取这三项。
 
+## 动态重规划协议
+
+`POST /tour/replan` 接收起始任务 `task`、决策起点 `currentPoiId`、已访和剩余必访 POI、当前主题和待访顺序、剩余时间、候选路线风险及可选的最新访客需求。`visitedPoiIds` 包含决策起点，`currentVisitOrder` 和候选顺序只包含尚未访问的 POI。`resetProbability` 表示配置采样场景中发生 Reset 的比例。
+
+接口返回 `theme`、`selectedOptionalPoiIds` 和从决策起点开始的剩余 `visitOrder`。服务端按 [响应 Schema](tour-replan.schema.json) 校验结构，并检查连通性、剩余时限、必访覆盖和显式请求的 POI。Unity 应用阶段会重新检查当前状态并进行路线风险评估。使用不同代理路径时，重规划路径应为计划路径里的 `plan` 改为 `replan`。
+
+以下命令在本机启动模拟模型服务，执行两个 HTTP 接口的集成测试。测试无需模型密钥。
+
+```powershell
+python -B -m unittest discover -s tools/TourPlanner -p test_server.py -v
+```
+
 ## 比较路线
 
 1. 关闭 **Use LLM service** 和 **Optimize at POI arrivals**，运行一次固定顺序导览。

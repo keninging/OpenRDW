@@ -19,6 +19,10 @@ internal sealed class TourSessionLog
         public string mode;
         public string poi;
         public string[] order;
+        public string[] previousOrder;
+        public string[] requiredPoiIds;
+        public string reason;
+        public bool semanticValidated;
         public Vector2[] waypoints;
         public int waypointIndex;
         public int endState;

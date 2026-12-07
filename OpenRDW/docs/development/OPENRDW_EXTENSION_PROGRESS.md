@@ -20,3 +20,10 @@
 - `RDWRouteOptimizer` 复用连通访问顺序枚举，从同一快照模拟完整剩余导览。候选仅在全部基线探针及采样安全完成，并满足剩余预算时可入选。经验 CVaR 对最高风险的尾部样本按分位质量加权，包含分位跨越时的分数样本。并列按净空和原始语义顺序解决。
 - 在启动或确认到达后的合法决策点捕获状态。C/D 在后台做数值计算，固定步 AutoPilot 暂停在该决策点。保留 A/B 原排序和旧入口。墙钟超时中止整次决策，部分完成候选不会提交。
 - 隔离 Unity 编译、`MuseumTourRiskChecks.Run`、实际 AutoPilot A–D 均退出 0。四组各 6 次 Reset、3/3 必访、36.00 仿真秒。最长决策 B 60.97 ms、C 612.25 ms、D 605.95 ms。此默认任务没有观察到 Reset 改善。证据位于 `phase2-risk-checks.log` 与 `phase2-autopilot.log`。
+
+## Phase 3 动态语义
+
+- `HttpTourPlanner` 和本机 Python 服务使用实际 `POST /tour/replan`。请求包含原始任务、当前主题、已访问和剩余必访、候选风险与剩余预算。服务器用 JSON Schema 和语义规则检查模型输出，Unity 校验响应结构与场景图后重新运行安全和预算筛选。
+- Full 在 Reset 结束后异步刷新当前段剩余风险。连续超过阈值、收到新意图或没有可行后续时，可在合法决策点发起请求。显式追加目标会留在必访约束中。请求被取消、失效或拒绝时保留仍可行的本地计划。
+- 隔离 Unity 实跑 A–E 均通过，默认任务各 6 次 Reset、3/3 必访和 36.00 仿真秒。Reset 中提交意图的模拟服务用例分别覆盖有效响应和非法响应。有效响应增加 `HISTORY_01`，完成 3/3 必访、7 次 Reset、40.03 仿真秒。非法响应回到原三站任务并完成 6 次 Reset。语义试验的访问集合和默认任务不同。
+- Python 原生 HTTP 集成测试 7/7，涵盖现有初始计划端点、动态上下文、JSON Schema、语义、超时和响应大小。Unity 2022.3 Roslyn 定向编译及 Unity Mono 14 项响应解析用例均通过。隔离场景使用本机模拟模型，真实模型接入仍待验证。证据位于 `phase3-autopilot.log`、`phase3-intent-valid.log` 与 `phase3-intent-invalid.log`。

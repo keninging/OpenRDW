@@ -21,17 +21,25 @@ public sealed class TourCoordinator : MonoBehaviour
     [SerializeField] private TourExperimentMode experimentMode = TourExperimentMode.LegacyAdaptive;
     [SerializeField] private RDWPredictionSettings predictionSettings = new RDWPredictionSettings();
     [SerializeField] private TourRiskSettings riskSettings = new TourRiskSettings();
+    [SerializeField, Min(1)] private int replanTimeoutSeconds = 15;
+    [SerializeField, Min(1)] private int highRiskObservationsRequired = 2;
+    [SerializeField, Min(0)] private float highRiskExpectedResets = 1.5f;
+    [SerializeField, Range(0, 1)] private float highRiskProbability = 0.8f;
 
     public bool IsReadyToStart => plan != null && !started && !ended && isActiveAndEnabled;
     public bool IsAwaitingRouteDecision => decisionCancellation != null;
 
     private readonly HashSet<string> visited = new HashSet<string>(StringComparer.Ordinal);
     private readonly List<string> arrivalOrder = new List<string>();
+    private readonly List<string> requestedPoiIds = new List<string>();
     private TourPlan plan;
     private TourPlanRequest planRequest;
     private TourSessionLog log;
     private CancellationTokenSource requestCancellation;
     private CancellationTokenSource decisionCancellation;
+    private CancellationTokenSource replanCancellation;
+    private CancellationTokenSource probeCancellation;
+    private Task<RDWRoutePrediction> riskProbe;
     private MovementManager avatar;
     private int requestGeneration;
     private int segmentId;
@@ -50,8 +58,19 @@ public sealed class TourCoordinator : MonoBehaviour
     private string status = "Choose a plan source and start the tour.";
     private RDWRouteEvaluation segmentPrediction;
     private RDWResetStatistics segmentDistribution;
+    private string revisedIntent;
+    private int intentRevision;
+    private int handledIntentRevision;
+    private int highRiskObservations;
+    private int nextProbeStep;
+    private bool refreshRiskAfterReset;
+    private bool riskReplanPending;
 
     private bool UsesDistribution => experimentMode >= TourExperimentMode.ExpectedResets;
+    private bool UsesDynamicSemantics => experimentMode == TourExperimentMode.Full;
+    private IEnumerable<string> RequiredIds => planRequest.requiredPoiIds.Union(requestedPoiIds, StringComparer.Ordinal);
+    private float RemainingBudget => Mathf.Clamp(planRequest.timeBudgetSeconds - (configuration.GetTime() - trialStartTime),
+        0, planRequest.timeBudgetSeconds);
 
     public void BeginFixedOrderTour()
     {
@@ -108,6 +127,28 @@ public sealed class TourCoordinator : MonoBehaviour
         requestCancellation = new CancellationTokenSource();
         status = fromHttp ? "Requesting a tour plan…" : "Preparing the fixed tour plan…";
         StartCoroutine(LoadPlan(planRequest, fromHttp, requestGeneration, requestCancellation.Token));
+        return true;
+    }
+
+    public bool RequestIntentUpdate(string userIntent, params string[] additionalRequiredPoiIds)
+    {
+        if (!started || ended || !isActiveAndEnabled || !UsesDynamicSemantics ||
+            string.IsNullOrWhiteSpace(userIntent) || userIntent.Length > 1000 || additionalRequiredPoiIds == null ||
+            additionalRequiredPoiIds.Any(id => !map.TryGetPoi(id, out _)))
+            return false;
+
+        foreach (string id in additionalRequiredPoiIds)
+        {
+            if (!planRequest.requiredPoiIds.Contains(id) && !requestedPoiIds.Contains(id))
+                requestedPoiIds.Add(id);
+        }
+        revisedIntent = userIntent.Trim();
+        intentRevision++;
+        replanCancellation?.Cancel();
+        log.Write("intent_updated", step, decisionId, segmentId, new TourSessionLog.Entry
+        {
+            intent = revisedIntent, requiredPoiIds = RequiredIds.ToArray()
+        });
         return true;
     }
 
@@ -186,9 +227,14 @@ public sealed class TourCoordinator : MonoBehaviour
     public void OnAfterTourStep(MovementManager movement, bool resetOccurredThisStep)
     {
         step++;
-        if (movement != avatar || movement.ifInvalid || resetOccurredThisStep || !movement.TryAdvanceTourWaypoint())
+        if (movement != avatar || movement.ifInvalid || resetOccurredThisStep)
+            return;
+        if (UsesDynamicSemantics)
+            UpdateRiskProbe();
+        if (!movement.TryAdvanceTourWaypoint())
             return;
 
+        CancelRiskProbe();
         var reached = movement.TourSegment;
         if (!visited.Add(reached.TargetPoiId))
             return;
@@ -212,14 +258,19 @@ public sealed class TourCoordinator : MonoBehaviour
             predictionConfidence = segmentDistribution?.Confidence ?? -1
         });
 
-        var remaining = plan.visitOrder.Where(id => !visited.Contains(id)).ToList();
-        if (remaining.Count == 0)
+        var remaining = RemainingOrder();
+        if (remaining.Count == 0 && intentRevision == handledIntentRevision)
         {
             movement.ifMissionComplete = true;
             return;
         }
 
         ContinueTour(reached.TargetPoiId, remaining);
+    }
+
+    private List<string> RemainingOrder()
+    {
+        return plan.visitOrder.Union(requestedPoiIds, StringComparer.Ordinal).Where(id => !visited.Contains(id)).ToList();
     }
 
     private void ContinueTour(string from, List<string> remaining, string firstPoi = null)
@@ -245,9 +296,60 @@ public sealed class TourCoordinator : MonoBehaviour
         RDWRouteOptimizer.Decision decision = null;
         try
         {
-            yield return EvaluateRemainingRoutes(from, remaining, firstPoi, token, value => decision = value);
+            if (remaining.Count != 0)
+                yield return EvaluateRemainingRoutes(from, remaining, firstPoi, token, value => decision = value);
             if (token.IsCancellationRequested || ended)
                 yield break;
+
+            if (UsesDynamicSemantics && from != TourMap.EntranceId)
+            {
+                while (!token.IsCancellationRequested)
+                {
+                    int revision = intentRevision;
+                    var current = RemainingOrder();
+                    if (!remaining.SequenceEqual(current))
+                    {
+                        remaining = current;
+                        decision = null;
+                        if (current.Count != 0)
+                            yield return EvaluateRemainingRoutes(from, current, null, token, value => decision = value);
+                        if (token.IsCancellationRequested)
+                            yield break;
+                    }
+
+                    string reason = revision != handledIntentRevision ? "visitor_intent" :
+                        riskReplanPending ? "sustained_reset_risk" :
+                        decision != null && decision.Best == null ? "no_feasible_route" : null;
+                    if (reason == null)
+                        break;
+
+                    TourPlan replacement = null;
+                    RDWRouteOptimizer.Decision replacementDecision = null;
+                    yield return TryReplan(from, remaining, decision, revision, reason, token,
+                        (value, evaluated) => { replacement = value; replacementDecision = evaluated; });
+                    if (token.IsCancellationRequested)
+                        yield break;
+                    if (revision != intentRevision)
+                        continue;
+
+                    handledIntentRevision = revision;
+                    riskReplanPending = false;
+                    highRiskObservations = 0;
+                    if (replacement != null)
+                    {
+                        plan = replacement;
+                        remaining = RemainingOrder();
+                        decision = replacementDecision;
+                    }
+                    break;
+                }
+            }
+
+            if (remaining.Count == 0)
+            {
+                avatar.ifMissionComplete = true;
+                yield break;
+            }
 
             ReportDecision(from, decision);
             if (decision.Best == null)
@@ -291,9 +393,8 @@ public sealed class TourCoordinator : MonoBehaviour
             yield break;
         }
 
-        float seconds = planRequest.timeBudgetSeconds - (configuration.GetTime() - trialStartTime);
-        var settings = new RDWPredictionSettings(predictionSettings.SampleCount, predictionSettings.RandomSeed,
-            predictionSettings.MinimumSpeedMultiplier, predictionSettings.MaximumSpeedMultiplier);
+        float seconds = RemainingBudget;
+        var settings = CopyPredictionSettings();
         int sampleCount = settings.SampleCount;
         double weight = experimentMode == TourExperimentMode.ExpectedResets || float.IsNaN(riskSettings.riskWeight) ||
                         float.IsInfinity(riskSettings.riskWeight) ? 0 :
@@ -318,8 +419,93 @@ public sealed class TourCoordinator : MonoBehaviour
         complete(evaluation.Result);
     }
 
-    private void ReportDecision(string from, RDWRouteOptimizer.Decision decision)
+    private RDWPredictionSettings CopyPredictionSettings()
     {
+        return new RDWPredictionSettings(predictionSettings.SampleCount, predictionSettings.RandomSeed,
+            predictionSettings.MinimumSpeedMultiplier, predictionSettings.MaximumSpeedMultiplier);
+    }
+
+    private IEnumerator TryReplan(string from, List<string> remaining, RDWRouteOptimizer.Decision decision,
+        int revision, string reason, CancellationToken token, Action<TourPlan, RDWRouteOptimizer.Decision> complete)
+    {
+        ReportCandidates(from, decision, "before_replan");
+        var request = new TourReplanRequest
+        {
+            task = planRequest, currentPoiId = from, visitedPoiIds = arrivalOrder.ToArray(),
+            remainingRequiredPoiIds = planRequest.requiredPoiIds.Where(id => !visited.Contains(id)).ToArray(),
+            currentTheme = plan.theme.Trim().Substring(0, Math.Min(plan.theme.Trim().Length, TourReplanning.MaximumThemeLength)),
+            currentVisitOrder = remaining.ToArray(), remainingTimeSeconds = RemainingBudget,
+            userIntent = revisedIntent, userRequestedPoiIds = requestedPoiIds.Where(id => !visited.Contains(id)).ToArray(),
+            candidateRisks = decision?.Candidates.Where(candidate => candidate.Prediction.Statistics != null)
+                .Take(64).Select(candidate => new TourCandidateRisk
+                {
+                    order = candidate.Route.Order, nextPoiId = candidate.Route.Order[0],
+                    expectedResetCount = (float)candidate.Prediction.Statistics.ExpectedResetCount,
+                    resetProbability = (float)candidate.Prediction.Statistics.ResetProbability,
+                    minimumClearance = candidate.Prediction.MinimumClearance,
+                    cvar = (float)candidate.Cvar, predictedSeconds = candidate.Prediction.MaximumSimulatedSeconds,
+                    feasible = candidate.Feasible
+                }).ToArray() ?? Array.Empty<TourCandidateRisk>(), reason = reason
+        };
+        var requestTimer = Stopwatch.StartNew();
+        status = "Updating the remaining tour…";
+        TourPlan response = null;
+        string error = null;
+        using (var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token))
+        {
+            replanCancellation = cancellation;
+            try
+            {
+                yield return HttpTourPlanner.RequestReplan(plannerEndpoint, request,
+                    (value, failure) => { response = value; error = failure; }, cancellation.Token,
+                    Mathf.Clamp(replanTimeoutSeconds, 1, 60));
+            }
+            finally
+            {
+                replanCancellation = null;
+            }
+        }
+        requestTimer.Stop();
+
+        if (token.IsCancellationRequested)
+            yield break;
+
+        RDWRouteOptimizer.Decision replacement = null;
+        bool validated = false;
+        if (revision != intentRevision)
+            error = "The visitor updated the request before it completed.";
+        else if (error == null)
+        {
+            validated = TourReplanning.TryValidate(map, request, response, configuration.translationSpeed, out error);
+            if (validated && response.visitOrder.Length > 0)
+            {
+                yield return EvaluateRemainingRoutes(from, response.visitOrder.ToList(), null, token, value => replacement = value);
+                if (token.IsCancellationRequested)
+                    yield break;
+                if (revision != intentRevision)
+                    error = "The visitor updated the request before route validation completed.";
+                else if (replacement.Best == null)
+                    error = replacement.Failure;
+                ReportCandidates(from, replacement, "replan_response");
+            }
+        }
+
+        bool accepted = validated && error == null;
+        log.Write("semantic_replan", step, decisionId + 1, segmentId + 1, new TourSessionLog.Entry
+        {
+            poi = from, intent = revisedIntent, theme = response?.theme, order = response?.visitOrder,
+            previousOrder = request.currentVisitOrder, requiredPoiIds = RequiredIds.ToArray(),
+            feasible = accepted, semanticValidated = validated, status = error, reason = reason,
+            elapsedMilliseconds = requestTimer.Elapsed.TotalMilliseconds
+        });
+        if (accepted)
+            complete(response, replacement);
+    }
+
+    private void ReportCandidates(string from, RDWRouteOptimizer.Decision decision, string context)
+    {
+        if (decision == null)
+            return;
         foreach (var candidate in decision.Candidates)
         {
             var prediction = candidate.Prediction;
@@ -331,12 +517,16 @@ public sealed class TourCoordinator : MonoBehaviour
                 cvar = candidate.Cvar, riskCost = candidate.Cost, feasible = candidate.Feasible,
                 simulatedSeconds = prediction.MaximumSimulatedSeconds,
                 speedScenarioResets = prediction.Baseline.Select(sample => sample.ResetCount).ToArray(),
-                elapsedMilliseconds = prediction.ElapsedMilliseconds, status = candidate.Failure
+                elapsedMilliseconds = prediction.ElapsedMilliseconds, status = candidate.Failure, reason = context
             };
             AddDistribution(entry, prediction.Statistics, prediction.RequestedSampleCount);
             log.Write("candidate", step, decisionId + 1, segmentId + 1, entry);
         }
+    }
 
+    private void ReportDecision(string from, RDWRouteOptimizer.Decision decision)
+    {
+        ReportCandidates(from, decision, "final");
         var best = decision.Best;
         log.Write("decision", step, decisionId + 1, segmentId + 1, new TourSessionLog.Entry
         {
@@ -345,6 +535,70 @@ public sealed class TourCoordinator : MonoBehaviour
             cvar = best?.Cvar ?? -1, riskCost = best?.Cost ?? -1,
             elapsedMilliseconds = decision.ElapsedMilliseconds, status = decision.Failure
         });
+    }
+
+    private void UpdateRiskProbe()
+    {
+        if (riskProbe?.IsCompleted == true)
+        {
+            if (riskProbe.Status == TaskStatus.RanToCompletion)
+            {
+                var prediction = riskProbe.Result;
+                var statistics = prediction.Statistics;
+                if (statistics != null)
+                {
+                    bool high = statistics.ResetProbability >= highRiskProbability &&
+                                statistics.ExpectedResetCount >= highRiskExpectedResets;
+                    highRiskObservations = high ? highRiskObservations + 1 : 0;
+                    riskReplanPending |= highRiskObservations >= Mathf.Max(1, highRiskObservationsRequired);
+                }
+                var entry = new TourSessionLog.Entry
+                {
+                    poi = avatar.TourSegment.TargetPoiId, feasible = prediction.Feasible, status = prediction.Failure,
+                    reason = "after_reset", elapsedMilliseconds = prediction.ElapsedMilliseconds
+                };
+                AddDistribution(entry, statistics, prediction.RequestedSampleCount);
+                log.Write("risk_refresh", step, decisionId, segmentId, entry);
+            }
+            else if (riskProbe.IsFaulted)
+            {
+                Debug.LogWarning(riskProbe.Exception.GetBaseException().Message, this);
+            }
+            CancelRiskProbe(false);
+        }
+
+        if (!refreshRiskAfterReset || riskProbe != null || step < nextProbeStep || avatar.TourSegment == null)
+            return;
+
+        refreshRiskAfterReset = false;
+        nextProbeStep = step + Mathf.Max(1, Mathf.RoundToInt(configuration.targetFPS));
+        RDWSnapshot snapshot;
+        try
+        {
+            snapshot = RDWStateMonitor.Capture(avatar.redirectionManager);
+        }
+        catch (InvalidOperationException error)
+        {
+            Debug.LogWarning(error.Message, this);
+            return;
+        }
+        var remaining = new[] { (IReadOnlyList<Vector2>)avatar.TourSegment.Waypoints.Skip(avatar.waypointIterator).ToArray() };
+        var settings = CopyPredictionSettings();
+        probeCancellation = new CancellationTokenSource();
+        var token = probeCancellation.Token;
+        var deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 2;
+        riskProbe = Task.Run(() => RDWRouteEvaluator.Predict(snapshot, remaining, settings,
+            Math.Min(10, settings.SampleCount), token, deadline));
+    }
+
+    private void CancelRiskProbe(bool discardPendingRefresh = true)
+    {
+        probeCancellation?.Cancel();
+        probeCancellation?.Dispose();
+        probeCancellation = null;
+        riskProbe = null;
+        if (discardPendingRefresh)
+            refreshRiskAfterReset = false;
     }
 
     private static void AddDistribution(TourSessionLog.Entry entry, RDWResetStatistics statistics, int requested)
@@ -367,6 +621,7 @@ public sealed class TourCoordinator : MonoBehaviour
 
         ended = true;
         decisionCancellation?.Cancel();
+        CancelRiskProbe();
         CancelRequest();
         UnsubscribeFromReset();
         float distance = configuration.statisticsLogger.GetVirtualDistanceTravelled(avatar.avatarId);
@@ -375,7 +630,7 @@ public sealed class TourCoordinator : MonoBehaviour
         log.Write("trial_end", step, decisionId, segmentId, new TourSessionLog.Entry
         {
             status = status, endState = endState, resets = ResetCount, order = arrivalOrder.ToArray(),
-            requiredCount = planRequest.requiredPoiIds.Length, requiredVisited = planRequest.requiredPoiIds.Count(visited.Contains),
+            requiredCount = RequiredIds.Count(), requiredVisited = RequiredIds.Count(visited.Contains),
             plannedDistance = totalPlannedDistance, actualDistance = distance,
             resetsPerMeter = distance > 0 ? ResetCount / distance : -1,
             simulatedSeconds = elapsed, overBudget = elapsed > planRequest.timeBudgetSeconds,
@@ -460,7 +715,11 @@ public sealed class TourCoordinator : MonoBehaviour
 
     private void OnResetStarted(RedirectionManager redirection) => WriteReset("reset_started", redirection);
 
-    private void OnResetEnded(RedirectionManager redirection) => WriteReset("reset_ended", redirection);
+    private void OnResetEnded(RedirectionManager redirection)
+    {
+        WriteReset("reset_ended", redirection);
+        refreshRiskAfterReset = UsesDynamicSemantics;
+    }
 
     private void WriteReset(string eventName, RedirectionManager redirection)
     {
@@ -486,6 +745,7 @@ public sealed class TourCoordinator : MonoBehaviour
     private void OnDisable()
     {
         decisionCancellation?.Cancel();
+        CancelRiskProbe();
         CancelRequest();
         UnsubscribeFromReset();
         if (started && !ended && avatar != null)
@@ -540,8 +800,15 @@ public sealed class TourCoordinator : MonoBehaviour
         GUILayout.Label(status);
         if (started)
             GUILayout.Label("Visited: " + string.Join(", ", arrivalOrder));
+        if (started && !ended && UsesDynamicSemantics)
+        {
+            GUILayout.Label("Update visitor intent");
+            intent = GUILayout.TextField(intent, 1000);
+            if (GUILayout.Button("Queue intent update"))
+                RequestIntentUpdate(intent);
+        }
         GUILayout.EndArea();
     }
 
-    private float DocumentHeight() => started || ended ? 88f : 250f;
+    private float DocumentHeight() => started && !ended && UsesDynamicSemantics ? 155f : started || ended ? 88f : 250f;
 }

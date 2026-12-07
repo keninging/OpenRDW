@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Remaining museum tour plan",
+  "type": "object",
+  "required": ["theme", "selectedOptionalPoiIds", "visitOrder"],
+  "additionalProperties": false,
+  "properties": {
+    "theme": { "type": "string", "maxLength": 200, "pattern": "\\S" },
+    "selectedOptionalPoiIds": {
+      "type": "array",
+      "maxItems": 64,
+      "uniqueItems": true,
+      "items": { "type": "string", "maxLength": 128, "pattern": "\\S" }
+    },
+    "visitOrder": {
+      "type": "array",
+      "maxItems": 64,
+      "uniqueItems": true,
+      "items": { "type": "string", "maxLength": 128, "pattern": "\\S" }
+    }
+  }
+}
