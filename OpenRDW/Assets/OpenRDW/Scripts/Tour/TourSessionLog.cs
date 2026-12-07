@@ -16,6 +16,7 @@ internal sealed class TourSessionLog
         public string intent;
         public string planSource;
         public bool adaptive;
+        public string mode;
         public string poi;
         public string[] order;
         public Vector2[] waypoints;
@@ -29,7 +30,17 @@ internal sealed class TourSessionLog
         public int predictedArrivalSteps;
         public int segmentSteps;
         public int[] speedScenarioResets;
-        public float meanResets;
+        public double meanResets;
+        public bool observedPrediction;
+        public int requestedSamples;
+        public int[] resetSampleCounts;
+        public double resetProbability;
+        public double resetCountStandardDeviation;
+        public double predictionConfidence;
+        public double probabilityLowerBound;
+        public double probabilityUpperBound;
+        public double cvar;
+        public double riskCost;
         public float minimumClearance;
         public bool feasible;
         public Vector2 physicalPosition;

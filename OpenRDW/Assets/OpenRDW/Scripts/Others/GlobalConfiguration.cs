@@ -625,6 +625,10 @@ public class GlobalConfiguration : MonoBehaviour
             StartNextExperiment();
         }
 
+        // The fixed-step museum AutoPilot waits at a legal decision point with the captured pose intact.
+        if (tourCoordinator != null && tourCoordinator.IsAwaitingRouteDecision)
+            return;
+
         var tourRedirection = tourMovement != null ? tourMovement.redirectionManager : null;
         bool wasInReset = tourRedirection != null && tourRedirection.inReset;
         int resetEventVersion = tourRedirection != null ? tourRedirection.ResetEventVersion : 0;

@@ -99,36 +99,50 @@ internal static class TourPlanning
     public static void EvaluateOrders(TourMap map, string from, List<string> remaining, RDWSnapshot snapshot,
         Action<string[], RDWRouteEvaluation[], double> report)
     {
+        VisitOrders(map, from, remaining, null, int.MaxValue, (order, segments) =>
+        {
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            var evaluations = new RDWRouteEvaluation[SpeedMultipliers.Length];
+            for (int i = 0; i < evaluations.Length; i++)
+                evaluations[i] = RDWRouteEvaluator.Evaluate(snapshot, segments, SpeedMultipliers[i]);
+
+            report(order, evaluations, timer.Elapsed.TotalMilliseconds);
+            return true;
+        });
+    }
+
+    public static bool VisitOrders(TourMap map, string from, List<string> remaining, string firstPoi,
+        int maxNodes, Func<string[], IReadOnlyList<Vector2>[], bool> visit)
+    {
         var order = new string[remaining.Count];
         var segments = new IReadOnlyList<Vector2>[remaining.Count];
         var used = new HashSet<string>(StringComparer.Ordinal);
+        int nodes = 0;
 
-        void Evaluate(string origin, int index)
+        bool Visit(string origin, int index)
         {
+            if (++nodes > maxNodes)
+                return false;
             if (index == order.Length)
-            {
-                var timer = System.Diagnostics.Stopwatch.StartNew();
-                var evaluations = new RDWRouteEvaluation[SpeedMultipliers.Length];
-                for (int i = 0; i < evaluations.Length; i++)
-                    evaluations[i] = RDWRouteEvaluator.Evaluate(snapshot, segments, SpeedMultipliers[i]);
-
-                report((string[])order.Clone(), evaluations, timer.Elapsed.TotalMilliseconds);
-                return;
-            }
+                return visit((string[])order.Clone(), (IReadOnlyList<Vector2>[])segments.Clone());
 
             foreach (var id in remaining)
             {
-                if (used.Contains(id) || !map.TryGetRoute(origin, id, out var points))
+                if ((index == 0 && firstPoi != null && id != firstPoi) ||
+                    used.Contains(id) || !map.TryGetRoute(origin, id, out var points))
                     continue;
 
                 used.Add(id);
                 order[index] = id;
                 segments[index] = points;
-                Evaluate(id, index + 1);
+                if (!Visit(id, index + 1))
+                    return false;
                 used.Remove(id);
             }
+
+            return true;
         }
 
-        Evaluate(from, 0);
+        return Visit(from, 0);
     }
 }
