@@ -1,0 +1,40 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!21 &2100000
+Material:
+  serializedVersion: 8
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_Name: DetailCoveEmitter(Clone)
+  m_Shader: {fileID: 4800000, guid: 5557f845aa6346b4ab7d133c6679ae08, type: 3}
+  m_Parent: {fileID: 0}
+  m_ModifiedSerializedProperties: 0
+  m_ValidKeywords: []
+  m_InvalidKeywords:
+  - _RADIALPROFILE_ON
+  m_LightmapFlags: 0
+  m_EnableInstancingVariants: 0
+  m_DoubleSidedGI: 0
+  m_CustomRenderQueue: -1
+  stringTagMap: {}
+  disabledShaderPasses: []
+  m_LockedProperties: 
+  m_SavedProperties:
+    serializedVersion: 3
+    m_TexEnvs:
+    - _FrostMap:
+        m_Texture: {fileID: 2800000, guid: 9c5aca61418d3424789178409a025113, type: 3}
+        m_Scale: {x: 2, y: 128}
+        m_Offset: {x: 0, y: 0}
+    m_Ints: []
+    m_Floats:
+    - _DiffusionEdge: 0.64
+    - _FrostStrength: 0.02
+    - _RadialProfile: 1
+    m_Colors:
+    - _Color: {r: 0.82, g: 0.66, b: 0.4, a: 1}
+    - _EmissionColor: {r: 7.5, g: 6.5, b: 4.8, a: 1}
+    - _WorldProfileAxis: {r: -1.0000001, g: -0.00000011920929, b: 0, a: 0}
+  m_BuildTextureStacks: []

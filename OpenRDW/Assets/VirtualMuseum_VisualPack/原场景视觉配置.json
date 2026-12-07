@@ -1,0 +1,47 @@
+{
+  "ambient_mode": "Skybox",
+  "ambient_intensity": 0.8,
+  "ambient_light": [
+    0.24,
+    0.26,
+    0.29,
+    1.0
+  ],
+  "ambient_sky_color": [
+    0.24,
+    0.26,
+    0.29,
+    1.0
+  ],
+  "ambient_equator_color": [
+    0.15,
+    0.16,
+    0.18,
+    1.0
+  ],
+  "ambient_ground_color": [
+    0.1,
+    0.095,
+    0.085,
+    1.0
+  ],
+  "reflection_intensity": 0.8,
+  "reflection_bounces": 1,
+  "fog": false,
+  "fog_color": [
+    0.5,
+    0.5,
+    0.5,
+    1.0
+  ],
+  "fog_mode": "ExponentialSquared",
+  "fog_density": 0.01,
+  "fog_start_m": 0.0,
+  "fog_end_m": 300.0,
+  "pixel_light_count": 4,
+  "shadow_distance_m": 24.0,
+  "shadowmask_mode": "Shadowmask",
+  "linear_color_space_recommended": true,
+  "automatic_apply": false,
+  "notes": "仅为源场景配置参考，不随物体包覆盖接收项目；HDR/ACES/曝光等相机后期参数见使用说明。"
+}
