@@ -25,6 +25,7 @@ public sealed class TourCoordinator : MonoBehaviour
     [SerializeField, Min(1)] private int highRiskObservationsRequired = 2;
     [SerializeField, Min(0)] private float highRiskExpectedResets = 1.5f;
     [SerializeField, Range(0, 1)] private float highRiskProbability = 0.8f;
+    [SerializeField] private TourOnlineAdaptationSettings adaptationSettings = new TourOnlineAdaptationSettings();
 
     public bool IsReadyToStart => plan != null && !started && !ended && isActiveAndEnabled;
     public bool IsAwaitingRouteDecision => decisionCancellation != null;
@@ -32,6 +33,7 @@ public sealed class TourCoordinator : MonoBehaviour
     private readonly HashSet<string> visited = new HashSet<string>(StringComparer.Ordinal);
     private readonly List<string> arrivalOrder = new List<string>();
     private readonly List<string> requestedPoiIds = new List<string>();
+    private readonly TourPredictionFeedback feedback = new TourPredictionFeedback();
     private TourPlan plan;
     private TourPlanRequest planRequest;
     private TourSessionLog log;
@@ -49,6 +51,9 @@ public sealed class TourCoordinator : MonoBehaviour
     private int segmentStartResets;
     private float totalPlannedDistance;
     private float trialStartTime;
+    private double trialStartWallTime;
+    private string participantCode = "";
+    private TourExecutionTelemetry execution;
     private bool started;
     private bool ended;
     private string stopReason;
@@ -80,6 +85,15 @@ public sealed class TourCoordinator : MonoBehaviour
     public void BeginAdaptiveTour()
     {
         BeginTour(DefaultIntent, 120, false, true);
+    }
+
+    public bool SetParticipantCode(string code)
+    {
+        if (started || ended || code == null || code.Length > 64 ||
+            code.Any(character => !char.IsLetterOrDigit(character) && character != '-' && character != '_'))
+            return false;
+        participantCode = code;
+        return true;
     }
 
     public bool BeginTour(string userIntent, int budgetSeconds, bool fromHttp, bool optimize)
@@ -202,12 +216,18 @@ public sealed class TourCoordinator : MonoBehaviour
         avatar = movement;
         started = true;
         trialStartTime = configuration.GetTime();
+        trialStartWallTime = Time.realtimeSinceStartupAsDouble;
         log = new TourSessionLog(configuration.statisticsLogger.RESULT_WITH_TIME_DIRECTORY);
         log.Write("plan", 0, 0, 0, new TourSessionLog.Entry
         {
             theme = plan.theme, intent = planRequest.intent, order = plan.visitOrder,
             planSource = planSource, adaptive = optimizeAtPoi, requiredCount = planRequest.requiredPoiIds.Length,
-            mode = experimentMode.ToString()
+            mode = experimentMode.ToString(), participantCode = participantCode,
+            motionMode = configuration.movementController.ToString(), timeBudgetSeconds = planRequest.timeBudgetSeconds,
+            requestedSamples = UsesDistribution ? predictionSettings.SampleCount : 0,
+            randomSeed = predictionSettings.RandomSeed, riskWeight = DecisionRiskWeight,
+            tailQuantile = DecisionQuantile, minimumSpeedMultiplier = predictionSettings.MinimumSpeedMultiplier,
+            maximumSpeedMultiplier = predictionSettings.MaximumSpeedMultiplier
         });
 
         var redirection = movement.redirectionManager;
@@ -219,6 +239,7 @@ public sealed class TourCoordinator : MonoBehaviour
             return;
         }
 
+        execution = new TourExecutionTelemetry(configuration, avatar);
         redirection.ResetStarted += OnResetStarted;
         redirection.ResetEnded += OnResetEnded;
         ContinueTour(TourMap.EntranceId, plan.visitOrder.ToList(), plan.visitOrder[0]);
@@ -227,7 +248,10 @@ public sealed class TourCoordinator : MonoBehaviour
     public void OnAfterTourStep(MovementManager movement, bool resetOccurredThisStep)
     {
         step++;
-        if (movement != avatar || movement.ifInvalid || resetOccurredThisStep)
+        if (movement != avatar)
+            return;
+        execution?.ObserveStep(resetOccurredThisStep);
+        if (movement.ifInvalid || resetOccurredThisStep)
             return;
         if (UsesDynamicSemantics)
             UpdateRiskProbe();
@@ -244,7 +268,7 @@ public sealed class TourCoordinator : MonoBehaviour
         var physicalPosition = Utilities.FlattenedPos2D(redirection.GetPosReal(
             Utilities.FlattenedPos3D(redirection.headTransform.position)));
         var physicalDirection = Utilities.FlattenedDir2D(redirection.GetDirReal(redirection.headTransform.forward));
-        log.Write("poi_reached", step, decisionId, reached.Id, new TourSessionLog.Entry
+        var arrival = new TourSessionLog.Entry
         {
             poi = reached.TargetPoiId, resets = ResetCount - segmentStartResets,
             segmentSteps = step - segmentStartStep,
@@ -256,7 +280,14 @@ public sealed class TourCoordinator : MonoBehaviour
             meanResets = segmentDistribution?.ExpectedResetCount ?? -1,
             resetProbability = segmentDistribution?.ResetProbability ?? -1,
             predictionConfidence = segmentDistribution?.Confidence ?? -1
-        });
+        };
+        execution?.AddSegmentFields(arrival);
+        double expected = segmentDistribution?.ExpectedResetCount ??
+            (segmentPrediction?.Feasible == true ? segmentPrediction.ResetCount : -1);
+        feedback.Observe(expected, segmentDistribution?.ResetProbability, segmentDistribution?.Confidence,
+            arrival.resets, UsesDynamicSemantics, predictionSettings.SampleCount, adaptationSettings, arrival);
+        arrival.simulatedSeconds = configuration.GetTime() - trialStartTime;
+        log.Write("poi_reached", step, decisionId, reached.Id, arrival);
 
         var remaining = RemainingOrder();
         if (remaining.Count == 0 && intentRevision == handledIntentRevision)
@@ -395,12 +426,9 @@ public sealed class TourCoordinator : MonoBehaviour
 
         float seconds = RemainingBudget;
         var settings = CopyPredictionSettings();
-        int sampleCount = settings.SampleCount;
-        double weight = experimentMode == TourExperimentMode.ExpectedResets || float.IsNaN(riskSettings.riskWeight) ||
-                        float.IsInfinity(riskSettings.riskWeight) ? 0 :
-            Math.Max(0, riskSettings.riskWeight);
-        double quantile = float.IsNaN(riskSettings.tailQuantile) ? 0.8 :
-            Mathf.Clamp(riskSettings.tailQuantile, 0, 0.99f);
+        int sampleCount = feedback.GetSampleCount(settings.SampleCount);
+        double weight = DecisionRiskWeight;
+        double quantile = DecisionQuantile;
         long deadline = Stopwatch.GetTimestamp() +
                         Stopwatch.Frequency * Mathf.Clamp(riskSettings.decisionTimeLimitSeconds, 1, 120);
         var evaluation = Task.Run(() => RDWRouteOptimizer.Evaluate(snapshot, routes, settings, sampleCount,
@@ -418,6 +446,13 @@ public sealed class TourCoordinator : MonoBehaviour
 
         complete(evaluation.Result);
     }
+
+    private double DecisionRiskWeight =>
+        experimentMode < TourExperimentMode.RiskSensitive || float.IsNaN(riskSettings.riskWeight) ||
+        float.IsInfinity(riskSettings.riskWeight) ? 0 : Math.Max(0, riskSettings.riskWeight);
+
+    private double DecisionQuantile => float.IsNaN(riskSettings.tailQuantile) ? 0.8 :
+        Mathf.Clamp(riskSettings.tailQuantile, 0, 0.99f);
 
     private RDWPredictionSettings CopyPredictionSettings()
     {
@@ -517,6 +552,8 @@ public sealed class TourCoordinator : MonoBehaviour
                 cvar = candidate.Cvar, riskCost = candidate.Cost, feasible = candidate.Feasible,
                 simulatedSeconds = prediction.MaximumSimulatedSeconds,
                 speedScenarioResets = prediction.Baseline.Select(sample => sample.ResetCount).ToArray(),
+                completedSamples = prediction.Samples.Count(sample => sample.Feasible),
+                sampleSpeedMultipliers = prediction.SampleSpeedMultipliers.ToArray(),
                 elapsedMilliseconds = prediction.ElapsedMilliseconds, status = candidate.Failure, reason = context
             };
             AddDistribution(entry, prediction.Statistics, prediction.RequestedSampleCount);
@@ -627,15 +664,23 @@ public sealed class TourCoordinator : MonoBehaviour
         float distance = configuration.statisticsLogger.GetVirtualDistanceTravelled(avatar.avatarId);
         float elapsed = configuration.GetTime() - trialStartTime;
         status = endState == 0 ? "Tour complete. Resets: " + ResetCount : stopReason ?? "Tour ended before completion.";
-        log.Write("trial_end", step, decisionId, segmentId, new TourSessionLog.Entry
+        var summary = new TourSessionLog.Entry
         {
             status = status, endState = endState, resets = ResetCount, order = arrivalOrder.ToArray(),
             requiredCount = RequiredIds.Count(), requiredVisited = RequiredIds.Count(visited.Contains),
             plannedDistance = totalPlannedDistance, actualDistance = distance,
             resetsPerMeter = distance > 0 ? ResetCount / distance : -1,
             simulatedSeconds = elapsed, overBudget = elapsed > planRequest.timeBudgetSeconds,
-            mode = experimentMode.ToString()
-        });
+            wallSeconds = Time.realtimeSinceStartupAsDouble - trialStartWallTime,
+            participantCode = participantCode, motionMode = configuration.movementController.ToString(),
+            mode = experimentMode.ToString(), theme = plan.theme, requiredPoiIds = RequiredIds.ToArray(),
+            nextPredictionSampleCount = UsesDistribution ? feedback.GetSampleCount(predictionSettings.SampleCount) : 0
+        };
+        summary.requiredPoiCoverage = summary.requiredCount > 0 ? (float)summary.requiredVisited / summary.requiredCount : 1;
+        summary.tourCompleted = endState == 0 && summary.requiredVisited == summary.requiredCount && !summary.overBudget;
+        execution?.AddTrialFields(summary);
+        feedback.AddTrialFields(summary);
+        log.Write("trial_end", step, decisionId, segmentId, summary);
     }
 
     private string SelectNext(string from, List<string> remaining)
@@ -695,6 +740,7 @@ public sealed class TourCoordinator : MonoBehaviour
         var snapshot = RDWStateMonitor.Capture(avatar.redirectionManager);
         segmentPrediction = RDWRouteEvaluator.Evaluate(snapshot, new[] { segment.Waypoints }, 1f);
         segmentDistribution = distribution;
+        execution?.BeginSegment();
         segmentStartStep = step;
         segmentStartResets = ResetCount;
         var plannedDistance = map.GetRouteLength(from, segment.Waypoints);
@@ -713,7 +759,11 @@ public sealed class TourCoordinator : MonoBehaviour
 
     private int ResetCount => configuration.statisticsLogger.GetResetCount(avatar.avatarId);
 
-    private void OnResetStarted(RedirectionManager redirection) => WriteReset("reset_started", redirection);
+    private void OnResetStarted(RedirectionManager redirection)
+    {
+        execution?.ObserveResetStart();
+        WriteReset("reset_started", redirection);
+    }
 
     private void OnResetEnded(RedirectionManager redirection)
     {

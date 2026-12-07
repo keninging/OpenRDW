@@ -879,6 +879,16 @@ public class StatisticsLogger : MonoBehaviour {
             : 0f;
     }
 
+    internal (float TranslationMeters, float RotationDegrees, float CurvatureDegrees) GetGainInjectionTotals(int avatarId)
+    {
+        if (avatarStatistics == null || avatarId < 0 || avatarId >= avatarStatistics.Count)
+            return default;
+
+        var avatar = avatarStatistics[avatarId];
+        return (avatar.sumOfInjectedTranslation, avatar.sumOfInjectedRotationFromRotationGain,
+            avatar.sumOfInjectedRotationFromCurvatureGain);
+    }
+
     public bool IfResetCountExceedLimit(int id) {
         return avatarStatistics[id].resetCount > MaxResetCount;
     }

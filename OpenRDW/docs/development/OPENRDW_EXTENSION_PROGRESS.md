@@ -25,5 +25,11 @@
 
 - `HttpTourPlanner` 和本机 Python 服务使用实际 `POST /tour/replan`。请求包含原始任务、当前主题、已访问和剩余必访、候选风险与剩余预算。服务器用 JSON Schema 和语义规则检查模型输出，Unity 校验响应结构与场景图后重新运行安全和预算筛选。
 - Full 在 Reset 结束后异步刷新当前段剩余风险。连续超过阈值、收到新意图或没有可行后续时，可在合法决策点发起请求。显式追加目标会留在必访约束中。请求被取消、失效或拒绝时保留仍可行的本地计划。
-- 隔离 Unity 实跑 A–E 均通过，默认任务各 6 次 Reset、3/3 必访和 36.00 仿真秒。Reset 中提交意图的模拟服务用例分别覆盖有效响应和非法响应。有效响应增加 `HISTORY_01`，完成 3/3 必访、7 次 Reset、40.03 仿真秒。非法响应回到原三站任务并完成 6 次 Reset。语义试验的访问集合和默认任务不同。
+- 隔离 Unity 实跑 A–E 均通过，默认任务各 6 次 Reset、3/3 必访和 36.00 仿真秒。Reset 中提交意图的模拟服务用例覆盖增加可选 History、拒绝缺少必访项的响应，以及显式追加 History 为必访。有效响应完成 3/3 或 4/4 必访、7 次 Reset、40.03 仿真秒。无效响应回到原三站任务并完成 6 次 Reset。
 - Python 原生 HTTP 集成测试 7/7，涵盖现有初始计划端点、动态上下文、JSON Schema、语义、超时和响应大小。Unity 2022.3 Roslyn 定向编译及 Unity Mono 14 项响应解析用例均通过。隔离场景使用本机模拟模型，真实模型接入仍待验证。证据位于 `phase3-autopilot.log`、`phase3-intent-valid.log` 与 `phase3-intent-invalid.log`。
+
+## Phase 4 在线反馈和预测误差
+
+- `TourExecutionTelemetry` 在原执行步骤后观察虚实位置、速度、绝对方向变化、路径偏差、扫掠净空与 Reset 间隔。Gain 从原统计累加器读取位移和旋转注入总量。会话、实验组、运动模式及可选参与者编码可追溯。
+- `TourPredictionFeedback` 将已完成段的实际 Reset 与同段预测配对，更新有符号误差、MAE、Brier 分数、五个概率区间计数和 ECE。E 默认连续两个绝对误差达到 1 的有效段后，增加 10 个样本，上限 40。测试使用已知预测误差触发并验证增采样上限。实际 AutoPilot 结果单列，真实用户模型学习留待独立数据。
+- 隔离 Unity 编译和 `MuseumTourTelemetryChecks.Run` 退出 0，覆盖上述误差公式、校准、适应上限、运动与安全、Gain 和 Reset 间隔。A–E 实景回归再次全部通过，各 6 次 Reset、3/3 必访、36.00 仿真秒。B/C/D/E 最长决策分别约 60/588/592/614 ms。证据位于 `phase4-telemetry-checks.log` 和 `phase4-autopilot.log`。
