@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Threading;
 using UnityEngine;
 
 public sealed class RDWRouteEvaluation
@@ -20,9 +22,70 @@ public sealed class RDWRouteEvaluation
 public static class RDWRouteEvaluator
 {
     private const float MaximumSimulatedSeconds = 180f;
+    private const int MaximumSimulationSteps = 100_000;
+    public static IReadOnlyList<float> BaselineSpeedMultipliers { get; } = Array.AsReadOnly(new[] { 0.9f, 1f, 1.1f });
 
     public static RDWRouteEvaluation Evaluate(RDWSnapshot snapshot,
         IReadOnlyList<IReadOnlyList<Vector2>> segments, float speedMultiplier)
+    {
+        ValidateRoute(snapshot, segments);
+        if (speedMultiplier <= 0f || float.IsNaN(speedMultiplier) || float.IsInfinity(speedMultiplier))
+            throw new ArgumentOutOfRangeException(nameof(speedMultiplier));
+        return EvaluateScenario(snapshot, segments, speedMultiplier, CancellationToken.None, long.MaxValue);
+    }
+
+    /// <summary>
+    /// Simulates the three legacy speed probes and an independently sampled speed for each scenario.
+    /// Call on copied route data when running off the main thread. The deadline uses Stopwatch timestamps.
+    /// </summary>
+    public static RDWRoutePrediction Predict(RDWSnapshot snapshot, IReadOnlyList<IReadOnlyList<Vector2>> segments,
+        RDWPredictionSettings settings, int? sampleCount = null, CancellationToken cancellationToken = default,
+        long deadlineTimestamp = long.MaxValue)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        ValidateRoute(snapshot, segments);
+        if (settings == null)
+            throw new ArgumentNullException(nameof(settings));
+        settings.ValidateSpeedRange();
+        int requested = sampleCount ?? settings.SampleCount;
+        if (requested < 1 || requested > RDWPredictionSettings.MaximumSampleCount)
+            throw new ArgumentOutOfRangeException(nameof(sampleCount));
+
+        var baseline = new List<RDWRouteEvaluation>(BaselineSpeedMultipliers.Count);
+        var samples = new List<RDWRouteEvaluation>(requested);
+        var speeds = new List<float>(requested);
+        string failure = null;
+        foreach (float speed in BaselineSpeedMultipliers)
+        {
+            if (ReachedWorkLimit(cancellationToken, deadlineTimestamp))
+                break;
+            var evaluation = EvaluateScenario(snapshot, segments, speed, cancellationToken, deadlineTimestamp);
+            baseline.Add(evaluation);
+            if (!evaluation.Feasible && failure == null)
+                failure = "Baseline probe " + baseline.Count + ": " + evaluation.Failure;
+        }
+
+        // Resetting the generator per candidate gives each candidate the same ordered speed draws.
+        var random = new System.Random(settings.RandomSeed);
+        float lower = settings.MinimumSpeedMultiplier;
+        float width = settings.MaximumSpeedMultiplier - lower;
+        for (int index = 0; index < requested && !ReachedWorkLimit(cancellationToken, deadlineTimestamp); index++)
+        {
+            float speed = lower + width * (float)random.NextDouble();
+            var evaluation = EvaluateScenario(snapshot, segments, speed, cancellationToken, deadlineTimestamp);
+            speeds.Add(speed);
+            samples.Add(evaluation);
+            if (!evaluation.Feasible && failure == null)
+                failure = "Sample " + samples.Count + ": " + evaluation.Failure;
+        }
+
+        if (ReachedWorkLimit(cancellationToken, deadlineTimestamp))
+            failure = GetWorkLimitFailure(cancellationToken);
+        return new RDWRoutePrediction(requested, speeds.ToArray(), samples.ToArray(), baseline.ToArray(), failure,
+            stopwatch.Elapsed.TotalMilliseconds);
+    }
+
+    private static void ValidateRoute(RDWSnapshot snapshot, IReadOnlyList<IReadOnlyList<Vector2>> segments)
     {
         if (snapshot == null)
             throw new ArgumentNullException(nameof(snapshot));
@@ -34,10 +97,18 @@ public static class RDWRouteEvaluator
         {
             if (segment == null || segment.Count == 0)
                 throw new ArgumentException("Every segment requires a destination waypoint.", nameof(segments));
+            foreach (Vector2 waypoint in segment)
+            {
+                if (!IsFinite(waypoint.x) || !IsFinite(waypoint.y))
+                    throw new ArgumentException("Prediction waypoints must have finite coordinates.", nameof(segments));
+            }
         }
-        if (speedMultiplier <= 0f || float.IsNaN(speedMultiplier) || float.IsInfinity(speedMultiplier))
-            throw new ArgumentOutOfRangeException(nameof(speedMultiplier));
+    }
 
+    private static RDWRouteEvaluation EvaluateScenario(RDWSnapshot snapshot,
+        IReadOnlyList<IReadOnlyList<Vector2>> segments, float speedMultiplier,
+        CancellationToken cancellationToken, long deadlineTimestamp)
+    {
         RDWSimulationState state = snapshot.State;
         var resetSteps = new List<int>();
         var arrivalSteps = new List<int>(segments.Count);
@@ -60,11 +131,16 @@ public static class RDWRouteEvaluator
 
         int segmentIndex = 0;
         int waypointIndex = 0;
-        int maximumSteps = Mathf.RoundToInt(MaximumSimulatedSeconds / snapshot.Step);
+        int maximumSteps = Mathf.RoundToInt(Mathf.Min(MaximumSimulationSteps, MaximumSimulatedSeconds / snapshot.Step));
         float translationSpeed = snapshot.TranslationSpeed * speedMultiplier;
         Vector2 lastPhysicalPosition = result.FinalPhysicalPosition;
         for (int stepIndex = 1; stepIndex <= maximumSteps; stepIndex++)
         {
+            if ((stepIndex & 31) == 1 && ReachedWorkLimit(cancellationToken, deadlineTimestamp))
+            {
+                result.Failure = GetWorkLimitFailure(cancellationToken);
+                return result;
+            }
             if (state.SamePositionTime > RedirectionManager.MaxSamePosTime)
             {
                 result.Failure = "Simulation exceeded the AutoPilot stationary timeout.";
@@ -118,7 +194,7 @@ public static class RDWRouteEvaluator
             waypointIndex = 0;
         }
 
-        result.Failure = "Simulation exceeded the 180 second prediction horizon.";
+        result.Failure = "Simulation exceeded the 180 second prediction horizon or its step limit.";
         return result;
     }
 
@@ -136,8 +212,17 @@ public static class RDWRouteEvaluator
 
     private static bool IsSafe(float clearance)
     {
-        return clearance > 0f && !float.IsInfinity(clearance);
+        return clearance > 0f && IsFinite(clearance);
     }
+
+    private static bool IsFinite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
+
+    private static bool ReachedWorkLimit(CancellationToken cancellationToken, long deadlineTimestamp) =>
+        cancellationToken.IsCancellationRequested ||
+        deadlineTimestamp != long.MaxValue && Stopwatch.GetTimestamp() >= deadlineTimestamp;
+
+    private static string GetWorkLimitFailure(CancellationToken cancellationToken) =>
+        cancellationToken.IsCancellationRequested ? "Prediction was canceled." : "Prediction exceeded the wall-clock budget.";
 
     private static bool ApproachesObstacle(RDWSnapshot snapshot, Vector2 position, Vector2 direction)
     {

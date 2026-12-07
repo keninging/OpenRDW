@@ -5,8 +5,8 @@ using UnityEngine;
 public sealed class RDWSnapshot
 {
     internal readonly RDWSimulationState State;
-    internal readonly Vector2[] Boundary;
-    internal readonly Vector2[][] Obstacles;
+    internal readonly IReadOnlyList<Vector2> Boundary;
+    internal readonly IReadOnlyList<IReadOnlyList<Vector2>> Obstacles;
     internal readonly float Step;
     internal readonly float TranslationSpeed;
     internal readonly float RotationSpeed;
@@ -43,11 +43,12 @@ public sealed class RDWSnapshot
             JustEndedReset = manager.ifJustEndReset,
             SamePositionTime = manager.SamePositionTime
         };
-        Boundary = configuration.trackingSpacePoints.ToArray();
+        Boundary = Array.AsReadOnly(configuration.trackingSpacePoints.ToArray());
         List<List<Vector2>> sourceObstacles = configuration.obstaclePolygons;
-        Obstacles = new Vector2[sourceObstacles.Count][];
-        for (int index = 0; index < Obstacles.Length; index++)
-            Obstacles[index] = sourceObstacles[index].ToArray();
+        var obstacles = new IReadOnlyList<Vector2>[sourceObstacles.Count];
+        for (int index = 0; index < obstacles.Length; index++)
+            obstacles[index] = Array.AsReadOnly(sourceObstacles[index].ToArray());
+        Obstacles = Array.AsReadOnly(obstacles);
 
         Step = 1f / configuration.targetFPS;
         TranslationSpeed = configuration.translationSpeed;
@@ -71,13 +72,40 @@ public static class RDWStateMonitor
         GlobalConfiguration configuration = manager.globalConfiguration;
         if (manager.headTransform == null || manager.trackingSpace == null || configuration == null ||
             configuration.movementController != GlobalConfiguration.MovementController.AutoPilot ||
-            !configuration.useSimulationTime || configuration.targetFPS <= 0f || configuration.redirectedAvatars?.Count != 1 ||
+            !configuration.useSimulationTime || !IsPositive(configuration.targetFPS) || configuration.redirectedAvatars?.Count != 1 ||
             configuration.trackingSpacePoints == null || configuration.trackingSpacePoints.Count < 3 ||
             configuration.obstaclePolygons == null || !(manager.redirector is ThomasAPF_Redirector) ||
             !(manager.resetter is TwoOneTurnResetter))
             throw new InvalidOperationException("The tour predictor requires an initialized single-avatar fixed-step AutoPilot with ThomasAPF and TwoOneTurn.");
+        if (!IsPositive(configuration.translationSpeed) || !IsPositive(configuration.rotationSpeed) ||
+            !IsPositive(configuration.CURVATURE_RADIUS) || !IsPositive(configuration.distanceToWaypointThreshold) ||
+            !IsFinite(configuration.MIN_TRANS_GAIN) || !IsFinite(configuration.MIN_ROT_GAIN) ||
+            !IsFinite(configuration.MAX_ROT_GAIN) || !IsFinite(configuration.RESET_TRIGGER_BUFFER) ||
+            configuration.RESET_TRIGGER_BUFFER < 0f || !IsFinitePolygon(configuration.trackingSpacePoints))
+            throw new InvalidOperationException("The tour predictor requires valid motion parameters and physical geometry.");
+        foreach (var polygon in configuration.obstaclePolygons)
+        {
+            if (!IsFinitePolygon(polygon))
+                throw new InvalidOperationException("The tour predictor requires valid physical obstacle polygons.");
+        }
 
         return new RDWSnapshot(manager);
+    }
+
+    private static bool IsPositive(float value) => value > 0f && IsFinite(value);
+
+    private static bool IsFinite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
+
+    private static bool IsFinitePolygon(IReadOnlyList<Vector2> polygon)
+    {
+        if (polygon == null || polygon.Count < 3)
+            return false;
+        foreach (Vector2 point in polygon)
+        {
+            if (!IsFinite(point.x) || !IsFinite(point.y))
+                return false;
+        }
+        return true;
     }
 }
 
