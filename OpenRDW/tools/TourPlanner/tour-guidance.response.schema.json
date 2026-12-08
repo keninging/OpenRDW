@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Keyboard Guidance response",
+  "type": "object",
+  "required": ["schemaVersion", "sessionId", "decisionId", "stateVersion", "selectedCandidateId", "modelSource"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": { "const": "keyboard-guidance.v1" },
+    "sessionId": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "decisionId": { "type": "integer", "minimum": 1 },
+    "stateVersion": { "type": "integer", "minimum": 0 },
+    "selectedCandidateId": { "type": "string", "minLength": 1 },
+    "modelSource": { "type": "string", "minLength": 1, "maxLength": 64 }
+  }
+}

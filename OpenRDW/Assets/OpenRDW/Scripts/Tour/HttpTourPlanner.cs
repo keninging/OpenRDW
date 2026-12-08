@@ -24,6 +24,13 @@ public static class HttpTourPlanner
     private static readonly Regex ReplanJson = new Regex(@"\A" + JsonWhitespace + @"\{" + JsonWhitespace +
         JsonProperty + "," + JsonWhitespace + JsonProperty + "," + JsonWhitespace + JsonProperty +
         @"\}" + JsonWhitespace + @"\z", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+    private static readonly string GuidanceProperty = JsonString + JsonWhitespace + ":" + JsonWhitespace +
+        "(?:" + JsonString + "|-?(?:0|[1-9][0-9]*))" + JsonWhitespace;
+    private static readonly Regex GuidanceJson = new Regex(@"\A" + JsonWhitespace + @"\{" + JsonWhitespace +
+        GuidanceProperty + "," + JsonWhitespace + GuidanceProperty + "," + JsonWhitespace + GuidanceProperty +
+        "," + JsonWhitespace + GuidanceProperty + "," + JsonWhitespace + GuidanceProperty + "," +
+        JsonWhitespace + GuidanceProperty + @"\}" + JsonWhitespace + @"\z",
+        RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
 
     public static IEnumerator Request(string endpoint, TourPlanRequest request, Action<TourPlan, string> onComplete,
         CancellationToken cancellationToken = default, int timeoutSeconds = DefaultTimeoutSeconds) =>
@@ -42,6 +49,81 @@ public static class HttpTourPlanner
         }
 
         yield return RequestPlan(endpoint, request, onComplete, cancellationToken, timeoutSeconds, true);
+    }
+
+    public static IEnumerator RequestGuidance(string planEndpoint, TourGuidanceRequest request,
+        Action<TourGuidanceResponse, string> onComplete, CancellationToken cancellationToken = default,
+        int timeoutSeconds = DefaultTimeoutSeconds)
+    {
+        if (cancellationToken.IsCancellationRequested)
+            yield break;
+        if (!TryGetEndpoint(planEndpoint, "guidance", out string endpoint))
+        {
+            onComplete(null, "The planner URL must end in /plan or /guidance and use HTTP or HTTPS.");
+            yield break;
+        }
+
+        if (request == null)
+        {
+            onComplete(null, "The guidance request is missing.");
+            yield break;
+        }
+
+        int requestTimeout = timeoutSeconds > 0 ? timeoutSeconds : DefaultTimeoutSeconds;
+        byte[] payload = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(request));
+        if (payload.Length > MaximumReplanBytes)
+        {
+            onComplete(null, "The tour guidance request is too large.");
+            yield break;
+        }
+
+        using (var webRequest = new UnityWebRequest(endpoint, UnityWebRequest.kHttpVerbPOST))
+        {
+            webRequest.uploadHandler = new UploadHandlerRaw(payload);
+            var bounded = new BoundedDownloadHandler();
+            webRequest.downloadHandler = bounded;
+            webRequest.timeout = requestTimeout;
+            webRequest.redirectLimit = 0;
+            webRequest.SetRequestHeader("Content-Type", "application/json; charset=utf-8");
+
+            var operation = StartRequest(webRequest, out var startError);
+            if (operation == null)
+            {
+                onComplete(null, startError);
+                yield break;
+            }
+
+            using (cancellationToken.Register(webRequest.Abort))
+            {
+                var deadline = Time.realtimeSinceStartupAsDouble + requestTimeout;
+                while (!operation.isDone && !cancellationToken.IsCancellationRequested &&
+                       Time.realtimeSinceStartupAsDouble < deadline)
+                    yield return null;
+
+                if (cancellationToken.IsCancellationRequested)
+                    yield break;
+
+                if (!operation.isDone)
+                {
+                    webRequest.Abort();
+                    onComplete(null, $"The tour guidance request timed out after {requestTimeout} seconds.");
+                }
+                else if (bounded.OverLimit)
+                {
+                    onComplete(null, "The tour guidance response is too large.");
+                }
+                else if (webRequest.result == UnityWebRequest.Result.Success)
+                {
+                    TourGuidanceResponse response = ParseGuidance(bounded.ReadText());
+                    onComplete(response, response == null ? "The guidance service returned an invalid response." : null);
+                }
+                else
+                {
+                    var error = ParseJson<ErrorResponse>(bounded.ReadText());
+                    onComplete(null, string.IsNullOrWhiteSpace(error?.error) ? webRequest.error : error.error);
+                }
+            }
+        }
     }
 
     private static IEnumerator RequestPlan(string endpoint, object request, Action<TourPlan, string> onComplete,
@@ -134,6 +216,82 @@ public static class HttpTourPlanner
 
         endpoint = new UriBuilder(uri) { Path = path }.Uri.AbsoluteUri;
         return true;
+    }
+
+    private static bool TryGetEndpoint(string planEndpoint, string endpointName, out string endpoint)
+    {
+        endpoint = null;
+        if (!Uri.TryCreate(planEndpoint, UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+            return false;
+
+        string path = uri.AbsolutePath.TrimEnd('/');
+        if (path.EndsWith("/plan", StringComparison.Ordinal))
+            path = path.Substring(0, path.Length - "plan".Length) + endpointName;
+        else if (!path.EndsWith("/" + endpointName, StringComparison.Ordinal))
+            return false;
+
+        endpoint = new UriBuilder(uri) { Path = path }.Uri.AbsoluteUri;
+        return true;
+    }
+
+    internal static TourGuidanceResponse ParseGuidance(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json) || json.Length > MaximumReplanBytes)
+            return null;
+
+        try
+        {
+            if (!GuidanceJson.IsMatch(json))
+                return null;
+
+            using (var reader = new JsonTextReader(new StringReader(json))
+            {
+                DateParseHandling = DateParseHandling.None,
+                MaxDepth = 3
+            })
+            {
+                var data = JObject.Load(reader, new JsonLoadSettings
+                {
+                    DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error
+                });
+                if (reader.Read() || data.Count != 6 ||
+                    data["schemaVersion"]?.Type != JTokenType.String ||
+                    data["sessionId"]?.Type != JTokenType.String ||
+                    data["decisionId"]?.Type != JTokenType.Integer ||
+                    data["stateVersion"]?.Type != JTokenType.Integer ||
+                    data["selectedCandidateId"]?.Type != JTokenType.String ||
+                    data["modelSource"]?.Type != JTokenType.String)
+                    return null;
+
+                long decision = (long)data["decisionId"];
+                long version = (long)data["stateVersion"];
+                string sessionId = (string)data["sessionId"];
+                string candidateId = (string)data["selectedCandidateId"];
+                string modelSource = (string)data["modelSource"];
+                if (decision < 1 || decision > int.MaxValue || version < 0 || version > int.MaxValue ||
+                    string.IsNullOrWhiteSpace(sessionId) || sessionId.Length > 64 ||
+                    string.IsNullOrWhiteSpace(candidateId) || candidateId.Length > 160 ||
+                    string.IsNullOrWhiteSpace(modelSource) || modelSource.Length > 64 ||
+                    !string.Equals((string)data["schemaVersion"], TourGuidanceSchema.Version, StringComparison.Ordinal))
+                    return null;
+
+                return new TourGuidanceResponse
+                {
+                    schemaVersion = TourGuidanceSchema.Version,
+                    sessionId = sessionId,
+                    decisionId = (int)decision,
+                    stateVersion = (int)version,
+                    selectedCandidateId = candidateId,
+                    modelSource = modelSource
+                };
+            }
+        }
+        catch (Exception error) when (error is JsonException || error is RegexMatchTimeoutException ||
+                                      error is InvalidCastException || error is OverflowException)
+        {
+            return null;
+        }
     }
 
     internal static TourPlan ParseReplan(string json)

@@ -1,4 +1,4 @@
-"""Serve deterministic AutoPilot test plans through the real tour-planner HTTP handlers."""
+"""Serve deterministic AutoPilot plans and Keyboard Guidance through the tour-planner HTTP handlers."""
 
 import argparse
 import json
@@ -22,12 +22,18 @@ class MockModel(BaseHTTPRequestHandler):
 
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         request = json.loads(payload["messages"][-1]["content"])
-        order, optional = self.model_plan(request)
-        plan = {
-            "theme": "Computing, robotics and space",
-            "selectedOptionalPoiIds": optional,
-            "visitOrder": order,
-        }
+        if request.get("schemaVersion") == "keyboard-guidance.v1":
+            if request["task"]["intent"] == "GuidanceProviderFailure":
+                self.send_error(503)
+                return
+            plan = self.model_guidance(request)
+        else:
+            order, optional = self.model_plan(request)
+            plan = {
+                "theme": "Computing, robotics and space",
+                "selectedOptionalPoiIds": optional,
+                "visitOrder": order,
+            }
         content = json.dumps({"choices": [{"message": {"content": json.dumps(plan)}}]}).encode("utf-8")
         try:
             self.send_response(200)
@@ -66,6 +72,31 @@ class MockModel(BaseHTTPRequestHandler):
             sleep(1.5)
         return order, optional
 
+    @staticmethod
+    def model_guidance(request):
+        intent = request["task"]["intent"]
+        result = {
+            "schemaVersion": request["schemaVersion"],
+            "sessionId": request["sessionId"],
+            "decisionId": request["decisionId"],
+            "stateVersion": request["stateVersion"],
+            "selectedCandidateId": request["candidates"][0]["id"],
+        }
+        if intent == "GuidanceInvalidCandidate":
+            result["selectedCandidateId"] = "INVALID_MOCK_CANDIDATE"
+        elif intent == "GuidanceStaleResponse":
+            # Use a valid but mismatched version to exercise stale correlation rejection.
+            result["stateVersion"] += 1
+        elif intent == "GuidanceTimeout":
+            sleep(6)
+        print(json.dumps({
+            "guidanceDecisionId": request["decisionId"],
+            "intent": intent,
+            "stateVersion": result["stateVersion"],
+            "modelSelectedCandidate": result["selectedCandidateId"],
+        }), flush=True)
+        return result
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -82,6 +113,9 @@ def main():
             planner.plan_tour = server.make_model_planner(base, "local-mock", "local-mock", timeout_seconds=5)
             planner.replan_tour = server.make_model_planner(
                 base, "local-mock", "local-mock", timeout_seconds=5, replan=True
+            )
+            planner.guidance_tour = server.make_model_planner(
+                base, "local-mock", "local-mock", timeout_seconds=5, guidance=True
             )
             if args.ready_file is not None:
                 args.ready_file.write_text(str(planner.server_port), encoding="ascii")

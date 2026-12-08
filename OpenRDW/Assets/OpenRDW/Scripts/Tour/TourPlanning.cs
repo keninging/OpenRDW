@@ -96,6 +96,41 @@ internal static class TourPlanning
         return true;
     }
 
+    public static TourPlan CreateDeterministicFallback(TourMap map, TourPlanRequest request, float speed)
+    {
+        if (map == null || request?.requiredPoiIds == null || request.requiredPoiIds.Length == 0 ||
+            speed <= 0f || float.IsNaN(speed) || float.IsInfinity(speed))
+            return null;
+
+        string[] selectedOrder = null;
+        var remaining = new List<string>(request.requiredPoiIds);
+        VisitOrders(map, TourMap.EntranceId, remaining, request.firstPoiId, 8192, (order, segments) =>
+        {
+            float distance = 0f;
+            string from = TourMap.EntranceId;
+            foreach (string id in order)
+            {
+                if (!map.TryGetRoute(from, id, out var waypoints))
+                    return true;
+                distance += map.GetRouteLength(from, waypoints);
+                from = id;
+            }
+
+            if (float.IsNaN(distance) || float.IsInfinity(distance) || distance / speed > request.timeBudgetSeconds)
+                return true;
+
+            selectedOrder = order;
+            return false;
+        });
+
+        return selectedOrder == null ? null : new TourPlan
+        {
+            theme = "Local deterministic tour",
+            selectedOptionalPoiIds = Array.Empty<string>(),
+            visitOrder = selectedOrder
+        };
+    }
+
     public static void EvaluateOrders(TourMap map, string from, List<string> remaining, RDWSnapshot snapshot,
         Action<string[], RDWRouteEvaluation[], double> report)
     {

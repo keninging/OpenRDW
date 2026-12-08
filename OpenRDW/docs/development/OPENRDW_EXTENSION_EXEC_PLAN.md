@@ -24,7 +24,7 @@ flowchart LR
 - 全局计划支持固定与后端 HTTP。地图校验首访、必访集合、路径连接和静态步行预算。后端实际入口为 `tools/TourPlanner/server.py` 的 `POST /tour/plan`。
 - 试次启动和确认到达当前段目标是仅有的路线提交入口。MovementManager 拒绝 Reset 期间、未到达时和过期段 ID 的替换。步内经历 Reset 的帧跳过 Waypoint 推进，普通中间点只推进段内索引，最后一个计划目标结束试次。
 - 影子模拟从深拷贝几何和数值状态出发，复用虚实步进、增益、Reset 触发及恢复顺序。基线剩余路线比较位于 `TourPlanning.EvaluateOrders` 和 `TourCoordinator.SelectNext`，使用三档速度的累计 Reset 与净空排序。段级预测、实际 Reset、终点误差及生命周期已通过会话、决策和段 ID 关联。
-- `MuseumTourMvp.unity` 使用单 Avatar、60 Hz、1.4 m/s、90°/s、5 m 正方形、0.5 m Reset 缓冲以及 ThomasAPF / TwoOneTurn。原 `OpenRDW Scene.unity` 保留为独立回归场景并继续作为现有构建入口。
+- 第一版验收场景原名 `MuseumTourMvp.unity`，使用单 Avatar、60 Hz、1.4 m/s、90°/s、5 m 正方形、0.5 m Reset 缓冲以及 ThomasAPF / TwoOneTurn。2026-12-08 当前入口已更新为 `Assets/OpenRDW/Scenes/MuseumTour.unity`，默认 Keyboard 和实时计时。A–E 固定步回归由 `MuseumTourExperimentChecks` 配置 AutoPilot 和仿真钟。原 `OpenRDW Scene.unity` 为独立回归和构建入口。
 
 ## 差距和实施顺序
 
@@ -60,3 +60,7 @@ flowchart LR
 ```
 
 后台任务只接收数值快照和只读路径。固定步 AutoPilot 在合法决策点等待求解或意图修订时保留实际位姿和游标。Reset 完成后的刷新独立采样，仅更新遥测与待处理标记。新增配置集中在博物馆场景的 `TourCoordinator` Inspector，原场景无需绑定组件。
+
+## 2026-12-08 Keyboard 开发阶段
+
+以当前 `MuseumTour.unity` 和既有逻辑地图为基础，K Physical Guidance 从 Keyboard 实时状态构建候选，统一在启动或 POI 到达后的合法决策点选择并提交下一段。K 的独立数据契约为 `keyboard-guidance.v1`，本地服务故障时通过合法候选回退。实现路径、特征定义及待验证研究决策见[开发记录](OPENRDW_EXTENSION_PROGRESS.md)，测试命令和实际状态见[验收报告](OPENRDW_EXTENSION_ACCEPTANCE_REPORT.md)。

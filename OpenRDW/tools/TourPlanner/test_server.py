@@ -63,6 +63,82 @@ def replan_request():
     }
 
 
+def guidance_request():
+    remaining = ["ROBOT_01", "SPACE_01"]
+    return {
+        "schemaVersion": "keyboard-guidance.v1",
+        "sessionId": "keyboard-session-1",
+        "decisionId": 2,
+        "stateVersion": 17,
+        "reason": "poi-reached",
+        "task": {
+            "intent": "Visit science exhibits",
+            "theme": "Science",
+            "currentPoiId": "AI_01",
+            "requiredPoiIds": remaining.copy(),
+            "visitedPoiIds": ["AI_01"],
+            "remainingPoiIds": remaining.copy(),
+            "allowedTransitions": [
+                {"from": "AI_01", "to": "ROBOT_01"},
+                {"from": "ROBOT_01", "to": "SPACE_01"},
+                {"from": "AI_01", "to": "SPACE_01"},
+                {"from": "SPACE_01", "to": "ROBOT_01"},
+            ],
+            "timeBudgetSeconds": 120,
+            "remainingTimeSeconds": 75.0,
+        },
+        "state": {
+            "coordinateFrames": {"virtual": "unity_world_xz", "physical": "tracking_space_xz"},
+            "virtualPositionMeters": {"x": 1.25, "z": -2.5},
+            "virtualHeadingDegrees": 90.0,
+            "physicalPositionMeters": {"x": 0.5, "z": 1.0},
+            "physicalHeadingDegrees": 45.0,
+            "speedMetersPerSecond": 0.4,
+            "moving": True,
+            "inReset": False,
+            "resetJustEnded": False,
+            "resetEventVersion": 3,
+            "clearanceMeters": 0.8,
+        },
+        "candidates": [
+            {
+                "id": "candidate-robot",
+                "nextPoiId": "ROBOT_01",
+                "name": "Robotics",
+                "description": "Robotics exhibit",
+                "routeLengthMeters": 8.0,
+                "estimatedTravelSeconds": 20.0,
+                "turnAngleDegrees": -35.0,
+                "reachable": True,
+                "required": True,
+                "visitOrder": ["ROBOT_01", "SPACE_01"],
+            },
+            {
+                "id": "candidate-space",
+                "nextPoiId": "SPACE_01",
+                "name": "Space",
+                "description": "Space exhibit",
+                "routeLengthMeters": 12.0,
+                "estimatedTravelSeconds": 30.0,
+                "turnAngleDegrees": 60.0,
+                "reachable": True,
+                "required": True,
+                "visitOrder": ["SPACE_01", "ROBOT_01"],
+            },
+        ],
+    }
+
+
+def model_guidance(request, candidate_id="candidate-robot"):
+    return {
+        "schemaVersion": request["schemaVersion"],
+        "sessionId": request["sessionId"],
+        "decisionId": request["decisionId"],
+        "stateVersion": request["stateVersion"],
+        "selectedCandidateId": candidate_id,
+    }
+
+
 def model_plan(*order, optional=()):
     return {"theme": "Science and computing", "visitOrder": list(order), "selectedOptionalPoiIds": list(optional)}
 
@@ -109,6 +185,7 @@ class TourPlannerIntegrationTests(unittest.TestCase):
         base = f"http://127.0.0.1:{cls.provider.server_port}/v1"
         cls.service.plan_tour = server.make_model_planner(base, "mock-model", "fake-key", timeout_seconds=2)
         cls.service.replan_tour = server.make_model_planner(base, "mock-model", "fake-key", timeout_seconds=2, replan=True)
+        cls.service.guidance_tour = server.make_model_planner(base, "mock-model", "fake-key", timeout_seconds=2, guidance=True)
 
     def setUp(self):
         self.provider.last_request = None
@@ -143,6 +220,103 @@ class TourPlannerIntegrationTests(unittest.TestCase):
         _, payload = self.provider.last_request
         self.assertEqual(payload["messages"][0]["content"], server.REPLAN_SYSTEM_PROMPT)
         self.assertEqual(json.loads(payload["messages"][1]["content"]), request)
+
+    def test_guidance_endpoint_returns_correlated_selection_and_model_source(self):
+        request = guidance_request()
+        selected = model_guidance(request)
+        self.provider.reply = (200, json.dumps(selected), 0)
+        status, reply = self.post("/tour/guidance", request)
+        self.assertEqual(status, 200)
+        self.assertEqual(reply, {**selected, "modelSource": "127.0.0.1/mock-model"})
+        _, payload = self.provider.last_request
+        self.assertEqual(payload["messages"][0]["content"], server.GUIDANCE_SYSTEM_PROMPT)
+        self.assertEqual(json.loads(payload["messages"][1]["content"]), request)
+
+    def test_guidance_rejects_malformed_mismatched_and_invented_model_response(self):
+        request = guidance_request()
+        malformed = model_guidance(request)
+        del malformed["stateVersion"]
+        bad_responses = [malformed]
+        mismatched = model_guidance(request)
+        mismatched["stateVersion"] += 1
+        bad_responses.append(mismatched)
+        bad_responses.append(model_guidance(request, "invented-candidate"))
+        for response in bad_responses:
+            with self.subTest(response=response):
+                self.provider.reply = (200, json.dumps(response), 0)
+                self.assertEqual(self.post("/tour/guidance", request)[0], 502)
+
+    def test_guidance_rejects_malformed_plans_and_nonfinite_values_before_provider(self):
+        invalid_requests = []
+        request = guidance_request()
+        request["candidates"][0]["visitOrder"] = ["ROBOT_01", "ROBOT_01"]
+        invalid_requests.append(request)
+        request = guidance_request()
+        request["task"]["remainingPoiIds"] = ["ROBOT_01"]
+        request["candidates"] = [request["candidates"][0]]
+        invalid_requests.append(request)
+        request = guidance_request()
+        request["candidates"][0]["reachable"] = False
+        invalid_requests.append(request)
+        request = guidance_request()
+        request["state"]["virtualPositionMeters"]["x"] = float("nan")
+        invalid_requests.append(request)
+        request = guidance_request()
+        request["candidates"][0]["routeLengthMeters"] = float("inf")
+        invalid_requests.append(request)
+        for request in invalid_requests:
+            with self.subTest(request=request):
+                self.provider.last_request = None
+                self.assertEqual(self.post("/tour/guidance", request)[0], 400)
+                self.assertIsNone(self.provider.last_request)
+
+    def test_guidance_requires_supported_version_and_unique_candidate_mapping(self):
+        request = guidance_request()
+        request["schemaVersion"] = "keyboard-guidance.v2"
+        self.assertEqual(self.post("/tour/guidance", request)[0], 400)
+        request = guidance_request()
+        request["candidates"][1]["id"] = request["candidates"][0]["id"]
+        self.assertEqual(self.post("/tour/guidance", request)[0], 400)
+        request = guidance_request()
+        request["candidates"][1]["nextPoiId"] = request["candidates"][0]["nextPoiId"]
+        self.assertEqual(self.post("/tour/guidance", request)[0], 400)
+
+    def test_guidance_checks_candidate_routes_from_current_poi(self):
+        request = guidance_request()
+        request["task"]["allowedTransitions"].remove({"from": "AI_01", "to": "ROBOT_01"})
+        self.assertEqual(self.post("/tour/guidance", request)[0], 400)
+        request = guidance_request()
+        request["task"]["currentPoiId"] = "UNKNOWN"
+        self.assertEqual(self.post("/tour/guidance", request)[0], 400)
+
+    def test_guidance_reports_provider_timeout_and_failure(self):
+        request = guidance_request()
+        response = json.dumps(model_guidance(request))
+        current = self.service.guidance_tour
+        base = f"http://127.0.0.1:{self.provider.server_port}/v1"
+        try:
+            self.service.guidance_tour = server.make_model_planner(
+                base, "mock-model", "fake-key", timeout_seconds=0.1, guidance=True
+            )
+            self.provider.reply = (200, response, 0.3)
+            self.assertEqual(self.post("/tour/guidance", request)[0], 504)
+        finally:
+            self.service.guidance_tour = current
+
+        self.provider.reply = (503, response, 0)
+        status, reply = self.post("/tour/guidance", request)
+        self.assertEqual(status, 502)
+        self.assertIn("HTTP 503", reply["error"])
+
+    def test_guidance_rejects_stale_response_after_new_decision(self):
+        previous_request = guidance_request()
+        current_request = guidance_request()
+        current_request["decisionId"] += 1
+        current_request["stateVersion"] += 1
+        self.provider.reply = (200, json.dumps(model_guidance(previous_request)), 0)
+        status, reply = self.post("/tour/guidance", current_request)
+        self.assertEqual(status, 502)
+        self.assertIn("does not match the current Guidance request", reply["error"])
 
     def test_schema_rejects_unknown_duplicate_and_wrongly_typed_fields(self):
         bad_outputs = (

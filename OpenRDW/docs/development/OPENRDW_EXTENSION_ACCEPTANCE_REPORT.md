@@ -2,7 +2,9 @@
 
 ## 验收范围
 
-工程验证使用 Unity 2022.3.62f3 中的同一个 `MuseumTourMvp.unity`、原有 AutoPilot 和物理控制参数。隔离项目用于编译、单元断言和 Play Mode，在线编辑器已有的未保存场景未被保存、切换或用于运行。每阶段的数值、日志名和回归范围见[开发记录](OPENRDW_EXTENSION_PROGRESS.md)。
+2026-12-07 A–E 工程验证使用 Unity 2022.3.62f3 中当时的 `MuseumTourMvp.unity`、原有 AutoPilot 和物理控制参数。隔离项目用于编译、单元断言和 Play Mode，在线编辑器已有的未保存场景未被保存、切换或用于运行。每阶段的数值、日志名和回归范围见[开发记录](OPENRDW_EXTENSION_PROGRESS.md)。
+
+2026-12-08 当前导览入口为 `Assets/OpenRDW/Scenes/MuseumTour.unity`，默认 Keyboard 和 K Physical Guidance。以下 A–E 数值为 2026-12-07 AutoPilot 验收数据，本轮 Keyboard 的单独验证状态见文末。
 
 - **A Fixed** 使用首版固定顺序和同一内置计划。
 - **B Legacy** 使用首版三档速度、累计 Reset 与净空排序。
@@ -10,7 +12,7 @@
 - **D CVaR** 在期望值基础上加入经验尾部成本，默认权重 0.5，分位水平 0.8。
 - **E Full** 在 D 基础上启用事件驱动的动态语义和误差驱动增采样。
 
-## 自动验收结果
+## 2026-12-07 AutoPilot 自动验收结果
 
 - **默认三站 A–E。** 每组各 6 次 Reset、3/3 必访、36.00 仿真秒、31.431 虚拟米，按步计的观察安全违规为 0/2160，最小净空 0.481 m。平均 Reset 间隔为 5.903 秒和 5.060 虚拟米。五组段级 MAE 为 0。C–E 各只有 3 个确定性 AutoPilot 概率观测，校准数值仅用于检查日志和公式。
 - **相同四站 A–E。** 五组从同一个经 HTTP 验证的 `AI → Robot → Space → History` 计划出发。A 按原顺序运行，8 次 Reset、48.05 仿真秒、40.799 虚拟米。B–E 将 History 提前到 Space 前，均为 7 次 Reset、40.03 仿真秒、34.167 虚拟米。五组均覆盖 3/3 必访和 4 个计划站点，观察到 0 次安全违规。最小净空 A 为 0.481 m，B–E 为 0.477 m。累计 Reset 从 8 降到 7，单位虚拟距离 Reset 率从约 0.196/m 升至 0.205/m。
@@ -24,7 +26,7 @@
 
 ## 运行与复现
 
-在 Unity 打开 `Assets/OpenRDW/Scenes/MuseumTourMvp.unity`，进入 Play Mode。在 Game 视图关闭 **Use LLM service**，保留默认任务和 120 秒预算，逐一选择 A–E。每组从重新进入 Play Mode 开始。场景使用 5 m 正方形、60 Hz 固定步、1.4 m/s、90°/s、0.5 m Reset 缓冲以及 ThomasAPF / TwoOneTurn。
+在 Unity 打开 `Assets/OpenRDW/Scenes/MuseumTour.unity`。复跑 A–E 时，在进入 Play Mode 前将 `GlobalConfiguration` 的运动控制设为 AutoPilot、启用 Use Simulation Time，随后在 Game 视图关闭 **Use LLM service**，保留默认任务和 120 秒预算，逐一选择 A–E。每组从重新进入 Play Mode 开始。AutoPilot 回归条件使用 5 m 正方形、60 Hz 固定步、1.4 m/s、90°/s、0.5 m Reset 缓冲以及 ThomasAPF / TwoOneTurn。批处理入口自动配置回归所需的运动方式和计时方式。
 
 真实模型配置见[后端说明](../../tools/TourPlanner/README.md)。初始计划可在开启 **Use LLM service** 时请求。E 组运行期间在 **Update visitor intent** 输入修订并点击 **Queue intent update**。该意图在下一个合法 POI 决策点处理。显式约束附加 POI 的调用入口为 `TourCoordinator.RequestIntentUpdate(intent, "HISTORY_01")`。
 
@@ -81,13 +83,65 @@ $endpoint = 'http://127.0.0.1:8766/tour/plan'
 
 默认 E 会话 `d99c1af1feb3405c8114620d9fc7dbc5` 的 `decisionId=1`、`segmentId=1` 对应 AI。提交事件记录 20 样本的期望 Reset 1.00、经验发生比例 1.00、场景精度 0.839。到达事件记录实际 Reset 1、计数误差 0、该段实际最小净空 0.485 m。
 
-## 12 月 8 日人工验收
+## AutoPilot 人工回归清单
 
 1. 在 Game 视图用默认地图分别运行 A–E。检查原始场地及控制器参数、首访 AI、3/3 必访、无重复目标和终态。由 `segment_committed` 和 `poi_reached` 核对每次路线提交都来自启动或目标 POI 到达。
 2. 在 Robot 与 Space 之间观察普通折点。Reset 期间核对当前 POI、段 ID、Waypoint 索引和位置，结束后继续原段。检查 A/B 的名义段预测与实际 Reset。
 3. 启动真实模型服务。E 组在 Reset 中提交加入 History 的修订，在下一 POI 验证结构和风险筛选，在场地相同的前提下另测无效、超时和连续提交两条不同意图。检查旧请求不会覆盖新意图。
 4. 核对 `trial_end` 的模拟与墙钟时长、实际净空、必访覆盖、Reset 和 Gain。用汇总脚本计算完成率、风险、段级 MAE 和潜在校准偏差。语义连贯性由盲评补录。
-5. 打开原 `OpenRDW Scene.unity` 运行原有路径。如果验收设备涉及 HMD 或真实追踪边界，先使用现有设备专用流程和经确认的追踪场地。当前博物馆扩展是 AutoPilot 路线。
+5. 打开原 `OpenRDW Scene.unity` 运行原有路径。
+
+## 2026-12-08 Keyboard Guidance 验收
+
+本轮开发配置为 Keyboard、Use Simulation Time 关闭、K Physical Guidance，路线由场景 `TourMap` 生成。K 的请求包含当前真实状态和候选几何特征，A–E 中的影子路线预测数据应继续依其固定步条件解读。真实 HMD 追踪及设备适配留待后续阶段。
+
+### 已执行检查
+
+- `python -B -m unittest discover -s tools/TourPlanner -p test_server.py -v` 通过 14 项测试，涵盖原有计划接口和新增 Guidance 合法响应、非法候选/计划、服务失败、超时及过期版本。
+- Unity 2022.3.62f3 Roslyn 运行时、编辑器定向编译均通过。首次隔离批处理因 LicensingClient IPC 连接失败退出 199，后续重新执行成功。在线 Unity 场景重新载入后核对 `GlobalConfiguration` / `TourCoordinator`，确认 Keyboard、实时钟、K、单 Avatar、非网络模式和 0.30 m 到达半径，Console 错误数为 0。原场景和 MuseumTour 分别位于 Build Settings 的索引 0 和 1。
+- `MuseumTourGuidanceChecks.Run` 通过，日志记录 `KEYBOARD_GUIDANCE_CHECKS_PASS`。
+- `MuseumTourKeyboardChecks.Run` 本地 Play Mode 通过。实际运行生产 KeyboardController 的平移和转向逻辑，通过 Editor 专用输入注入提供 W 和方向键采样。3/3 必访、6 次 Reset、1 个普通 waypoint、1,223 次前进采样、182 次转向采样、最小物理净空 0.486 m，Unity 游戏时间 35.40 s、墙钟 1.57 s。
+- Keyboard 模拟 HTTP 服务的有效响应、非法候选、过期版本、服务失败、超时五种情况均通过 Play Mode。有效响应被应用，其余四种均回退；每次完成 3/3 必访，8 次 Reset、1 个普通 waypoint、最小净空 0.486 m。该组使用 600 s 测试预算和加速游戏时钟，属于功能测试。其墙钟和游戏时间用于诊断，人工控制延迟与 Reset 效果需独立实测。非法计划另由 Python HTTP 测试及 Unity 的候选约束断言覆盖。
+- AutoPilot A–E 全部通过，各完成 3/3 必访、6 次 Reset、35.73 仿真秒。原 `OpenRDW Scene.unity` 独立 Play Mode 验收通过，Avatar 正常推进。
+
+### 自动检查复现命令
+
+```powershell
+$unity = 'D:\SoftwareFiles\Unity\Editor\2022.3.62f3\Editor\Unity.exe'
+$project = 'C:\Users\WKN\AppData\Local\Temp\OpenRDW-extension-verification-8b17f653'
+& $unity -batchmode -nographics -projectPath $project -quit -logFile keyboard-guidance.log -executeMethod MuseumTourGuidanceChecks.Run
+& $unity -batchmode -nographics -projectPath $project -logFile experiments.log -executeMethod MuseumTourExperimentChecks.Run -openrdwExperiment ABCDE
+& $unity -batchmode -nographics -projectPath $project -logFile original.log -executeMethod MuseumTourExperimentChecks.RunOriginal
+& $unity -batchmode -nographics -projectPath $project -logFile keyboard-local.log -executeMethod MuseumTourKeyboardChecks.Run
+```
+
+在另一终端启动模拟 provider（本轮使用端口 55885）。
+
+```powershell
+python -B tools/TourPlanner/mock_experiment_provider.py --port 55885
+```
+
+```powershell
+$endpoint = 'http://127.0.0.1:55885/tour/plan'
+& $unity -batchmode -nographics -projectPath $project -logFile keyboard-http-valid.log -executeMethod MuseumTourKeyboardChecks.Run -openrdwKeyboardEndpoint $endpoint -openrdwKeyboardIntent DefaultGuidance -openrdwKeyboardExpect response -openrdwKeyboardRequestTimeout 4 -openrdwKeyboardFast -openrdwKeyboardBudget 600
+& $unity -batchmode -nographics -projectPath $project -logFile keyboard-http-invalid.log -executeMethod MuseumTourKeyboardChecks.Run -openrdwKeyboardEndpoint $endpoint -openrdwKeyboardIntent GuidanceInvalidCandidate -openrdwKeyboardExpect fallback -openrdwKeyboardRequestTimeout 4 -openrdwKeyboardFast -openrdwKeyboardBudget 600
+& $unity -batchmode -nographics -projectPath $project -logFile keyboard-http-stale.log -executeMethod MuseumTourKeyboardChecks.Run -openrdwKeyboardEndpoint $endpoint -openrdwKeyboardIntent GuidanceStaleResponse -openrdwKeyboardExpect fallback -openrdwKeyboardRequestTimeout 4 -openrdwKeyboardFast -openrdwKeyboardBudget 600
+& $unity -batchmode -nographics -projectPath $project -logFile keyboard-http-failure.log -executeMethod MuseumTourKeyboardChecks.Run -openrdwKeyboardEndpoint $endpoint -openrdwKeyboardIntent GuidanceProviderFailure -openrdwKeyboardExpect fallback -openrdwKeyboardRequestTimeout 4 -openrdwKeyboardFast -openrdwKeyboardBudget 600
+& $unity -batchmode -nographics -projectPath $project -logFile keyboard-http-timeout.log -executeMethod MuseumTourKeyboardChecks.Run -openrdwKeyboardEndpoint $endpoint -openrdwKeyboardIntent GuidanceTimeout -openrdwKeyboardExpect fallback -openrdwKeyboardRequestTimeout 1 -openrdwKeyboardFast -openrdwKeyboardBudget 600
+```
+
+`MuseumTourGuidanceChecks.Run` 包含坐标变换、有符号净空边界、候选和必访校验、预算、过期响应、路线提交条件以及 Reset 事件顺序的断言。
+
+本轮日志保存在上述隔离项目目录。分别为 `keyboard-guidance-checks-elevated.log`、`keyboard-smoke-local.log`、五个 `keyboard-http-*.log`、`keyboard-ae-regression.log` 和 `keyboard-original-final.log`。各 Play Mode 日志的 PASS 行给出对应 JSONL 原始记录路径。
+
+### 待执行 Keyboard 手动运行
+
+以上 Play Mode 测试使用加速的合成按键。真实人工按键操作仍需按以下清单验收。
+
+1. 在 Unity 打开 `MuseumTour.unity`，检查运动模式 Keyboard、实时计时、一个本地 Avatar、ThomasAPF / TwoOneTurn、K Physical Guidance 和 0.30 m 到达半径。进入 Play Mode 并聚焦 Game 视图，使用 WASD 平移、方向键转动，先关闭 **Use LLM service**，由 **Start tour** 启动导览。
+2. 按 waypoint 标记控制 Avatar 到达首站 AI，再完成剩余必访展项。检查普通 waypoint 只推进段内游标，POI 单次记录并触发下一次合法决策，`trial_end` 包含任务结果。观察边界附近的运动限制及 Reset 开始、结束后的原路线继续情况。
+3. 启动 `python -B tools/TourPlanner/mock_experiment_provider.py --port 8766`，将 `TourCoordinator` 的 Planner Endpoint 设为 `http://127.0.0.1:8766/tour/plan`，打开 **Use LLM service**，重新开始试次。分别以正常意图以及 `GuidanceInvalidCandidate`、`GuidanceStaleResponse`、`GuidanceTimeout`、`GuidanceProviderFailure` 触发模拟服务情形。检查有效候选、失败/拒绝原因和回退路线，确认过期结果不会覆盖新的意图或路线。
+4. 每次试次读取 `Experiment Results` 下对应的 `Tour-*.jsonl`，通过 `sessionId`、`decisionId`、`stateVersion`、`guidanceRequestId`、`segmentId` 和事件序号核对请求、响应/回退、路线提交、普通 waypoint、POI 与 Reset 事件。确认 K 的虚拟和物理位置标注正确，当前净空、速度和方向为运行时观测，墙钟时长与实时运行口径可追溯。收集人工输入的完成结果后再报告 Keyboard 的实测指标。
 
 ## 研究验证待办
 

@@ -42,3 +42,12 @@
 - Python 集成 HTTP 测试最终为 7/7。本机静态模拟模型作为无凭证的真实服务适配测试已加入 `mock_experiment_provider.py`。汇总脚本通过五组、四站 A–E 和临时盲评表评分关联验证。
 - 验收产物保存在被忽略的 `Experiment Results/OpenRDW Extension Acceptance 2026-12-07`。原始 A–E JSONL、汇总 JSON 和三种语义试验日志均按批次分开。
 - 最终工作区源文件同步到隔离 Unity 验收副本。额外 C 组 26 秒限制测试在提交首段前拒绝完整路线，0 Reset，符合数值预测和预算硬约束。E 组测试专用阈值观察到连续高风险，在 POI 触发唯一一次风险语义请求。过期服务响应被客户端取消后，新请求生效，模型测试日志无 Windows 连接关闭异常。
+
+## 2026-12-08 Keyboard Guidance 开发版本
+
+- 已核对 `MuseumTour.unity` 的 `GlobalConfiguration → MovementManager → SimulatedWalker → KeyboardController → RedirectionManager → TourCoordinator` 实时调用链。场景默认 Keyboard、K Physical Guidance、实时计时，沿用单 Avatar、ThomasAPF / TwoOneTurn 和 5 m 方形追踪空间。场景逻辑地图的 START、Exhibits 和 Tour Anchors 是路线来源。场景作者和 A–E 回归入口已适配现有 `MuseumTour.unity`。
+- `KeyboardTourStateMonitor.cs` 从运行中的头部位姿、Tracking Space、键盘实际运动和 Reset 状态提取特征。虚拟位置使用 `unity_world_xz`，物理位置使用 `tracking_space_xz`，位置及有符号净空单位为 m，方向为度（+Z 为 0°，+X 为 +90°），平移速度为 m/s。净空为当前位置到追踪边界和障碍的最小距离，内部合法空间为正，接触为 0，越界或侵入为负，几何无效时请求字段为 `null`。这些值为当前状态观测，尚待基于受试者数据进行运动概率和预测校准。
+- `TourGuidanceModels.cs`、`TourKeyboardGuidance.cs`、`TourCoordinator.cs` 和 `TourPlanning.cs` 实现候选生成、确定性校验和本地回退。K 组决策发生在试次启动或目标 POI 到达之后。每个候选对应一个下一站 ID 及包含全部待访展项的连通后缀，检查首站约束、已访排除、必访覆盖、路径和剩余预算。模型参考候选首段几何距离、估计行走时长、转向角和实时状态。Unity 在本地验证路线和当前合法执行状态，对非法候选和过期响应执行拒绝，服务不可用时尝试现有顺序或确定性可行候选。普通 waypoint、POI 和 Reset 生命周期通过独立事件记录，执行状态由 OpenRDW 更新。
+- `HttpTourPlanner.cs` 和 `tools/TourPlanner/server.py` 新增 `POST /tour/guidance`，版本为 `keyboard-guidance.v1`。请求含 session、decision、state 版本、任务、地图有向连接、运行状态和候选数组。响应回传同一版本与 ID，提供 `selectedCandidateId` 及 `modelSource`。双端校验候选所属集合，Unity 在提交前复核状态。日志通过会话、决策、段、请求及事件序号关联，记录状态版本、候选特征、响应、拒绝和回退、路线提交和到达。服务端凭证仍由后端环境配置提供。协议文件为 `tour-guidance.request.schema.json` 和 `tour-guidance.response.schema.json`。
+- **本轮验证记录。** Python 集成测试 14/14 通过，Unity 2022.3.62f3 Roslyn 运行时及编辑器程序集编译通过，隔离项目的 `MuseumTourGuidanceChecks.Run`、`MuseumTourKeyboardChecks.Run`、A–E 及原场景 Play Mode 均通过。Keyboard 本地试次使用生产控制器采样入口注入按键，完成 3/3 必访、6 次 Reset、1 个普通 waypoint，最小物理净空 0.486 m。模拟服务分别覆盖有效选择、非法候选、过期版本、服务失败与超时，五次试次均完成 3/3 必访。A–E 各完成 3/3 必访、6 次 Reset、35.73 仿真秒。在线 Unity 已确认场景载入、默认 Keyboard/K 及 Console 0 个错误。实际人工按键和真实模型交互仍待验收。具体命令及日志见[验收报告](OPENRDW_EXTENSION_ACCEPTANCE_REPORT.md)。
+- **当前设计决策。** K 与 A–E 属于不同运动条件及算法口径。K 使用手动到达半径 0.30 m 和实时钟，A–E 使用固定步预测。候选粒度目前为下一站 POI 及一个可行后缀。当前净空和候选转向角是供 Guidance 参考的观测，物理碰撞/越界、路线义务及提交合法性由确定性执行与校验处理。后续研究需确定各特征尺度、候选粒度与触发条件的实验效应，评估默认 15 s HTTP 超时和等待策略的交互延迟，并验证真实模型和 HMD 适配。

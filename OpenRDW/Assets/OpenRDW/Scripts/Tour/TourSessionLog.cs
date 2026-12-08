@@ -12,6 +12,25 @@ internal sealed class TourSessionLog
         public int step;
         public int decisionId;
         public int segmentId;
+        public int runtimeEventId;
+        public int stateVersion;
+        public int resetEventVersion;
+        public int guidanceRequestId;
+        public string guidanceSchemaVersion;
+        public string currentPoiId;
+        public string selectedCandidateId;
+        public string modelSource;
+        public string fallbackReason;
+        public TourGuidanceCandidateLog[] guidanceCandidates;
+        public float physicalSpeedMetersPerSecond;
+        public bool inReset;
+        public bool resetJustEnded;
+        public bool hasCurrentClearance;
+        public float currentClearanceMeters;
+        public Vector2 virtualPositionUnityWorldXZ;
+        public Vector2 physicalPositionTrackingSpaceXZ;
+        public float virtualHeadingUnityWorldDegrees;
+        public float physicalHeadingTrackingSpaceDegrees;
         public string theme;
         public string intent;
         public string planSource;
@@ -38,6 +57,7 @@ internal sealed class TourSessionLog
         public int requiredCount;
         public int requiredVisited;
         public int resets;
+        public bool hasSegmentPrediction;
         public int predictedResets;
         public int predictedArrivalSteps;
         public int segmentSteps;
@@ -65,6 +85,8 @@ internal sealed class TourSessionLog
         public float actualDistance;
         public float resetsPerMeter;
         public float simulatedSeconds;
+        public string clockSource;
+        public float elapsedSeconds;
         public double wallSeconds;
         public bool tourCompleted;
         public float requiredPoiCoverage;
@@ -100,6 +122,8 @@ internal sealed class TourSessionLog
     private readonly string id = Guid.NewGuid().ToString("N");
     private readonly string path;
     private bool failed;
+
+    public string SessionId => id;
 
     public TourSessionLog(string directory)
     {

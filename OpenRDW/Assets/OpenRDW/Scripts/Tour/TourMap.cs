@@ -32,6 +32,7 @@ public sealed class TourMap : MonoBehaviour
     public const string EntranceId = "START";
     public string FirstPoiId => firstPoiId;
     public Vector2 EntrancePosition => Utilities.FlattenedPos2D(entrance.position);
+    internal Vector2 EntranceForward => Utilities.FlattenedDir2D(entrance.forward);
 
     private readonly Dictionary<string, Poi> pois = new Dictionary<string, Poi>(StringComparer.Ordinal);
     private readonly Dictionary<(string, string), IReadOnlyList<Vector2>> routes =

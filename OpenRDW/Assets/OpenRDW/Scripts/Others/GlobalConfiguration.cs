@@ -1,6 +1,7 @@
 ﻿using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.XR;
 using PathSeed = VirtualPathGenerator.PathSeed;
 using AvatarInfo = ExperimentSetup.AvatarInfo;
 using System.IO;
@@ -45,6 +46,8 @@ public class GlobalConfiguration : MonoBehaviour
     private TourCoordinator tourCoordinator;
 
     private MovementManager tourMovement;
+    private readonly List<XRNodeState> hmdNodeStates = new List<XRNodeState>();
+    private bool IsHmdTour => tourCoordinator != null && movementController == MovementController.HMD;
 
     [Tooltip("If use targetFPS, otherwise use system time")]
     public bool useSimulationTime;
@@ -410,6 +413,9 @@ public class GlobalConfiguration : MonoBehaviour
             //generate experimentSetups according to UI settings
             GenerateExperimentSetupsByUI();
         }        
+
+        if (IsHmdTour)
+            redirectedAvatars[0].transform.Find("[CameraRig]").gameObject.SetActive(true);
     }
 
     // Update is called once per frame
@@ -436,7 +442,7 @@ public class GlobalConfiguration : MonoBehaviour
             else if (movementController == MovementController.HMD)
             {
                 //press R key to start logging
-                if (readyToStart)
+                if (!IsHmdTour && readyToStart)
                     MakeOneStepCycle();
             }
         }
@@ -492,7 +498,7 @@ public class GlobalConfiguration : MonoBehaviour
             Utilities.CaptureScreenShot(statisticsLogger.SCREENSHOTS_DERECTORY+Utilities.GetTimeStringForFileName()+".png",statisticsLogger.superSize);
         }
         //press key R to confirm ready
-        if (Input.GetKeyDown(KeyCode.R)) {
+        if (!IsHmdTour && Input.GetKeyDown(KeyCode.R)) {
             readyToStart = true;
 
             //networkingMode, update target avatar number
@@ -506,6 +512,72 @@ public class GlobalConfiguration : MonoBehaviour
         }
         UpdateUI();
     }
+
+    private void LateUpdate()
+    {
+        if (!IsHmdTour)
+            return;
+
+        // Read the tracked camera after TrackedPoseDriver has applied this frame's pose.
+        if (!experimentInProgress && Input.GetKeyDown(KeyCode.R))
+            readyToStart = TryReadyHmdTour();
+
+        if (readyToStart)
+            MakeOneStepCycle();
+    }
+
+    private bool TryReadyHmdTour()
+    {
+        if (!tourCoordinator.IsReadyToStart || experimentIterator >= experimentSetups.Count)
+            return false;
+
+        var redirection = redirectedAvatars[0].GetComponent<RedirectionManager>();
+        if (!HasTrackedHmdPose())
+        {
+            tourCoordinator.SetHmdReadinessStatus("Waiting for headset position and rotation tracking. Press R to retry.");
+            return false;
+        }
+
+        if (Utilities.FlattenedDir3D(redirection.headTransform.forward) == Vector3.zero)
+        {
+            tourCoordinator.SetHmdReadinessStatus("Look straight ahead and press R to start.");
+            return false;
+        }
+
+        var setup = experimentSetups[experimentIterator];
+        var position = Utilities.FlattenedPos2D(redirection.GetPosReal(redirection.headTransform.position));
+        float clearance = RDWClearance.MeasureStep(position, position, setup.trackingSpacePoints, setup.obstaclePolygons);
+        if (!(clearance > Mathf.Max(0f, RESET_TRIGGER_BUFFER)))
+        {
+            tourCoordinator.SetHmdReadinessStatus("Stand clear of the physical boundary and obstacles, then press R.");
+            return false;
+        }
+
+        return true;
+    }
+
+    private bool HasTrackedHmdPose()
+    {
+        if (!XRSettings.isDeviceActive)
+            return false;
+
+        InputTracking.GetNodeStates(hmdNodeStates);
+        foreach (XRNodeState node in hmdNodeStates)
+        {
+            if (node.nodeType == XRNode.CenterEye && node.tracked &&
+                node.TryGetPosition(out var position) && IsFinite(position.x) && IsFinite(position.y) && IsFinite(position.z) &&
+                node.TryGetRotation(out var rotation))
+            {
+                float rotationMagnitude = Quaternion.Dot(rotation, rotation);
+                if (rotationMagnitude > 0.5f && IsFinite(rotationMagnitude))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsFinite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
     public void UpdateUI() {       
         userInterfaceManager.SetActivePanelExperimentComplete(experimentComplete);
     }
@@ -617,6 +689,18 @@ public class GlobalConfiguration : MonoBehaviour
             return;
         if (networkingMode && !readyToStart)
             return;        
+        if (IsHmdTour)
+        {
+            if (!readyToStart)
+                return;
+
+            if (experimentInProgress && !HasTrackedHmdPose())
+            {
+                tourCoordinator.OnHmdTrackingLost();
+                EndExperiment(-1);
+                return;
+            }
+        }
         if (tourCoordinator != null && !experimentInProgress)
         {
             if (!tourCoordinator.IsReadyToStart)
@@ -1092,7 +1176,12 @@ public class GlobalConfiguration : MonoBehaviour
             var rm = redirectedAvatars[id].GetComponent<RedirectionManager>();
             
             //reload data from experimentSetups
-            mm.LoadData(id, avatarList[id], tourCoordinator != null && id == 0);
+            bool isTourAvatar = tourCoordinator != null && id == 0;
+            var hmdEntrance = isTourAvatar && IsHmdTour ? tourCoordinator.HmdEntrance : null;
+            var tourEntrance = isTourAvatar && movementController != MovementController.HMD
+                ? tourCoordinator.TourEntrance
+                : null;
+            mm.LoadData(id, avatarList[id], isTourAvatar, hmdEntrance, tourEntrance);
             mm.GenerateTrackingSpaceMesh(trackingSpacePoints, obstaclePolygons);
             
         }

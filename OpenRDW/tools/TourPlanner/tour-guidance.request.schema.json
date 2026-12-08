@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Keyboard Guidance request",
+  "type": "object",
+  "required": ["schemaVersion", "sessionId", "decisionId", "stateVersion", "reason", "task", "state", "candidates"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": { "const": "keyboard-guidance.v1" },
+    "sessionId": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "decisionId": { "type": "integer", "minimum": 1 },
+    "stateVersion": { "type": "integer", "minimum": 0 },
+    "reason": { "type": "string" },
+    "task": {
+      "type": "object",
+      "required": ["intent", "theme", "currentPoiId", "requiredPoiIds", "visitedPoiIds", "remainingPoiIds", "allowedTransitions", "timeBudgetSeconds", "remainingTimeSeconds"],
+      "additionalProperties": false,
+      "properties": {
+        "intent": { "type": "string" },
+        "theme": { "type": "string" },
+        "currentPoiId": { "type": "string", "minLength": 1 },
+        "requiredPoiIds": { "$ref": "#/$defs/idList" },
+        "visitedPoiIds": { "$ref": "#/$defs/idList" },
+        "remainingPoiIds": { "$ref": "#/$defs/idList" },
+        "allowedTransitions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["from", "to"],
+            "additionalProperties": false,
+            "properties": {
+              "from": { "type": "string", "minLength": 1 },
+              "to": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "timeBudgetSeconds": { "type": "integer", "minimum": 1 },
+        "remainingTimeSeconds": { "type": "number", "minimum": 0 }
+      }
+    },
+    "state": {
+      "type": "object",
+      "required": ["coordinateFrames", "virtualPositionMeters", "virtualHeadingDegrees", "physicalPositionMeters", "physicalHeadingDegrees", "speedMetersPerSecond", "moving", "inReset", "resetJustEnded", "resetEventVersion", "clearanceMeters"],
+      "additionalProperties": false,
+      "properties": {
+        "coordinateFrames": {
+          "type": "object",
+          "required": ["virtual", "physical"],
+          "additionalProperties": false,
+          "properties": {
+            "virtual": { "const": "unity_world_xz" },
+            "physical": { "const": "tracking_space_xz" }
+          }
+        },
+        "virtualPositionMeters": { "$ref": "#/$defs/position" },
+        "virtualHeadingDegrees": { "type": "number" },
+        "physicalPositionMeters": { "$ref": "#/$defs/position" },
+        "physicalHeadingDegrees": { "type": "number" },
+        "speedMetersPerSecond": { "type": "number", "minimum": 0 },
+        "moving": { "type": "boolean" },
+        "inReset": { "type": "boolean" },
+        "resetJustEnded": { "type": "boolean" },
+        "resetEventVersion": { "type": "integer", "minimum": 0 },
+        "clearanceMeters": { "type": ["number", "null"] }
+      }
+    },
+    "candidates": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "nextPoiId", "name", "description", "routeLengthMeters", "estimatedTravelSeconds", "turnAngleDegrees", "reachable", "required", "visitOrder"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "nextPoiId": { "type": "string", "minLength": 1 },
+          "name": { "type": "string" },
+          "description": { "type": "string" },
+          "routeLengthMeters": { "type": "number", "minimum": 0 },
+          "estimatedTravelSeconds": { "type": "number", "minimum": 0 },
+          "turnAngleDegrees": { "type": "number" },
+          "reachable": { "const": true },
+          "required": { "type": "boolean" },
+          "visitOrder": { "$ref": "#/$defs/idList" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "idList": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "position": {
+      "type": "object",
+      "required": ["x", "z"],
+      "additionalProperties": false,
+      "properties": {
+        "x": { "type": "number" },
+        "z": { "type": "number" }
+      }
+    }
+  }
+}

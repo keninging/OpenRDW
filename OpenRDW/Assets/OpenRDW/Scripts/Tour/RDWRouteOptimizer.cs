@@ -11,7 +11,8 @@ public enum TourExperimentMode
     LegacyAdaptive,
     ExpectedResets,
     RiskSensitive,
-    Full
+    Full,
+    KeyboardGuidance
 }
 
 [Serializable]

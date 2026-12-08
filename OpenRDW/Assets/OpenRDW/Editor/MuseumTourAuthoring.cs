@@ -8,11 +8,13 @@ using UnityEngine.SceneManagement;
 public static class MuseumTourAuthoring
 {
     private const string Source = "Assets/OpenRDW/Scenes/OpenRDW Scene.unity";
-    private const string Target = "Assets/OpenRDW/Scenes/MuseumTourMvp.unity";
+    private const string Target = "Assets/OpenRDW/Scenes/MuseumTour.unity";
 
-    [MenuItem("Tools/OpenRDW/Author Museum Tour MVP")]
+    [MenuItem("Tools/OpenRDW/Author Museum Tour")]
     public static void Create()
     {
+        if (AssetDatabase.LoadAssetAtPath<SceneAsset>(Target) != null)
+            throw new InvalidOperationException(Target + " already exists. Open it and edit its existing content in place.");
         if (!AssetDatabase.CopyAsset(Source, Target))
             throw new InvalidOperationException("Could not create " + Target);
 
@@ -60,18 +62,20 @@ public static class MuseumTourAuthoring
             var coordinatorData = new SerializedObject(coordinator);
             coordinatorData.FindProperty("map").objectReferenceValue = map;
             coordinatorData.FindProperty("configuration").objectReferenceValue = config;
+            coordinatorData.FindProperty("experimentMode").enumValueIndex = (int)TourExperimentMode.KeyboardGuidance;
+            coordinatorData.FindProperty("useHttpPlanner").boolValue = true;
             coordinatorData.ApplyModifiedPropertiesWithoutUndo();
             var configData = new SerializedObject(config);
             configData.FindProperty("tourCoordinator").objectReferenceValue = coordinator;
             configData.ApplyModifiedPropertiesWithoutUndo();
 
-            config.movementController = GlobalConfiguration.MovementController.AutoPilot;
+            config.movementController = GlobalConfiguration.MovementController.Keyboard;
             config.trackingSpaceChoice = GlobalConfiguration.TrackingSpaceChoice.Square;
             config.squareWidth = 5;
             config.obstacleType = 0;
             config.avatarNum = 1;
             config.targetFPS = 60;
-            config.useSimulationTime = true;
+            config.useSimulationTime = false;
             config.loadFromTxt = false;
             config.runInBackstage = false;
             config.networkingMode = false;
@@ -95,7 +99,7 @@ public static class MuseumTourAuthoring
         }
     }
 
-    [MenuItem("Tools/OpenRDW/Test Museum Tour MVP")]
+    [MenuItem("Tools/OpenRDW/Set Museum Tour as Play Mode Start Scene")]
     public static void SetStartScene()
     {
         EditorSceneManager.playModeStartScene = AssetDatabase.LoadAssetAtPath<SceneAsset>(Target);

@@ -193,6 +193,11 @@ public class MovementManager : MonoBehaviour {
     // The coordinator calls this after redirection, only on steps that did not execute a reset.
     public bool TryAdvanceTourWaypoint()
     {
+        return TryAdvanceTourWaypoint(generalManager.distanceToWaypointThreshold);
+    }
+
+    public bool TryAdvanceTourWaypoint(float arrivalRadius)
+    {
         if (!IsTourTrial || !generalManager.experimentInProgress || ifInvalid || ifMissionComplete ||
             TourSegment == null || tourSegmentReached || redirectionManager.inReset || redirectionManager.ifJustEndReset)
         {
@@ -200,8 +205,7 @@ public class MovementManager : MonoBehaviour {
         }
 
         var position = Utilities.FlattenedPos2D(redirectionManager.headTransform.position);
-        var threshold = generalManager.distanceToWaypointThreshold;
-        if (!(Vector2.Distance(position, waypoints[waypointIterator]) < threshold))
+        if (!(Vector2.Distance(position, waypoints[waypointIterator]) < arrivalRadius))
             return false;
 
         if (waypointIterator < waypoints.Count - 1)
@@ -408,7 +412,8 @@ public class MovementManager : MonoBehaviour {
     }
 
     //need to reload data for each trial
-    public void LoadData(int avatarId, AvatarInfo avatar, bool isTourTrial = false) {
+    public void LoadData(int avatarId, AvatarInfo avatar, bool isTourTrial = false,
+        InitialConfiguration hmdTourEntrance = null, InitialConfiguration tourEntrance = null) {
         var rm = redirectionManager;
         this.avatarId = avatarId;
         rm.redirectorType = avatar.redirector;
@@ -423,9 +428,13 @@ public class MovementManager : MonoBehaviour {
             //HMD mode, set as current position and direction
             initialConfiguration = new InitialConfiguration(Utilities.FlattenedPos2D(rm.headTransform.position), Utilities.FlattenedDir2D(redirectionManager.headTransform.forward));
         }
+        else if (tourEntrance != null)
+        {
+            initialConfiguration = tourEntrance;
+        }
         else
         {
-            //auto simulation and keyboard controll mode, apply initial positions and directions
+            //Regular experiments use the position selected by the experiment setup.
             initialConfiguration = avatar.initialConfiguration;
         }        
         
@@ -471,15 +480,24 @@ public class MovementManager : MonoBehaviour {
         // Enable Waypoint
         redirectionManager.targetWaypoint.gameObject.SetActive(!isTourTrial);
 
-        // Resetting User and World Positions and Orientations
-        transform.position = Vector3.zero;
-        transform.rotation = Quaternion.identity;
-        // ESSENTIAL BUG FOUND: If you set the user first and then the redirection recipient, then the user will be moved, so you have to make sure to do it afterwards!
-        //Debug.Log("Target User Position: " + setup.initialConfiguration.initialPosition.ToString("f4"));
-
-        redirectionManager.headTransform.position = Utilities.UnFlatten(initialConfiguration.initialPosition, redirectionManager.headTransform.position.y);
-        //Debug.Log("Result User Position: " + redirectionManager.userHeadTransform.transform.position.ToString("f4"));
-        redirectionManager.headTransform.rotation = Quaternion.LookRotation(Utilities.UnFlatten(initialConfiguration.initialForward), Vector3.up);
+        if (hmdTourEntrance != null)
+        {
+            // Move the shared rig and tracking-space root while the XR driver owns the camera pose.
+            Transform head = rm.headTransform;
+            Vector3 heading = Utilities.FlattenedDir3D(head.forward);
+            Vector3 entranceHeading = Utilities.UnFlatten(hmdTourEntrance.initialForward);
+            float yaw = Vector3.SignedAngle(heading, entranceHeading, Vector3.up);
+            transform.RotateAround(head.position, Vector3.up, yaw);
+            transform.position += Utilities.UnFlatten(hmdTourEntrance.initialPosition) - Utilities.FlattenedPos3D(head.position);
+        }
+        else
+        {
+            // Reset the root first because moving it also moves the avatar's head.
+            transform.position = Vector3.zero;
+            transform.rotation = Quaternion.identity;
+            rm.headTransform.position = Utilities.UnFlatten(initialConfiguration.initialPosition, rm.headTransform.position.y);
+            rm.headTransform.rotation = Quaternion.LookRotation(Utilities.UnFlatten(initialConfiguration.initialForward), Vector3.up);
+        }
 
         redirectionManager.Initialize();//initialize when restart a experiment 
         

@@ -10,7 +10,7 @@ using UnityEngine;
 [InitializeOnLoad]
 public static class MuseumTourExperimentChecks
 {
-    private const string MuseumPath = "Assets/OpenRDW/Scenes/MuseumTourMvp.unity";
+    private const string MuseumPath = "Assets/OpenRDW/Scenes/MuseumTour.unity";
     private const string OriginalPath = "Assets/OpenRDW/Scenes/OpenRDW Scene.unity";
     private const string ModeKey = "OpenRDW.ExperimentChecks.Modes";
     private const string IndexKey = "OpenRDW.ExperimentChecks.Index";
@@ -149,8 +149,19 @@ public static class MuseumTourExperimentChecks
     {
         EditorSceneManager.OpenScene(Mode == 'O' ? OriginalPath : MuseumPath, OpenSceneMode.Single);
         var config = UnityEngine.Object.FindObjectOfType<GlobalConfiguration>();
-        Require(config != null && config.movementController == GlobalConfiguration.MovementController.AutoPilot,
-            "The authored scene does not use AutoPilot.");
+        Require(config != null, "The scene has no GlobalConfiguration.");
+        if (Mode == 'O')
+        {
+            config.movementController = GlobalConfiguration.MovementController.AutoPilot;
+            config.useSimulationTime = true;
+        }
+        else
+        {
+            // These regression runs exercise the existing A–E AutoPilot conditions, independently
+            // of the Keyboard Guidance mode serialized for the MuseumTour development scene.
+            config.movementController = GlobalConfiguration.MovementController.AutoPilot;
+            config.useSimulationTime = true;
+        }
         if (Mode != 'O')
         {
             var redirect = UnityEngine.Object.FindObjectOfType<RedirectionManager>(true);
