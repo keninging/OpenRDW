@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using UnityEngine;
+using UnityEngine.Serialization;
 using Stopwatch = System.Diagnostics.Stopwatch;
 
 public sealed class TourCoordinator : MonoBehaviour
@@ -18,8 +19,11 @@ public sealed class TourCoordinator : MonoBehaviour
     [SerializeField] private bool showControls = true;
     [SerializeField] private bool optimizeAtPoi = true;
     [SerializeField] private bool useHttpPlanner;
-    [SerializeField] private TourExperimentMode experimentMode = TourExperimentMode.LegacyAdaptive;
+    [SerializeField, FormerlySerializedAs("experimentMode")]
+    private TourExperimentMode decisionMode = TourExperimentMode.LegacyAdaptive;
     [SerializeField, Min(0.01f)] private float manualWaypointArrivalRadius = 0.30f;
+    [SerializeField, Min(0.01f)] private float hmdScenarioWalkingSpeed = 1.2f;
+    [SerializeField, Min(1f)] private float hmdScenarioTurnSpeed = 90f;
     [SerializeField] private RDWPredictionSettings predictionSettings = new RDWPredictionSettings();
     [SerializeField] private TourRiskSettings riskSettings = new TourRiskSettings();
     [SerializeField, Min(1)] private int replanTimeoutSeconds = 15;
@@ -33,7 +37,7 @@ public sealed class TourCoordinator : MonoBehaviour
 
     public bool IsReadyToStart => plan != null && !started && !ended && isActiveAndEnabled;
     public bool IsAwaitingRouteDecision => decisionCancellation != null &&
-        (!UsesKeyboardGuidance || avatar == null || !avatar.redirectionManager.inReset);
+        (avatar == null || !avatar.redirectionManager.inReset);
     internal InitialConfiguration HmdEntrance => new InitialConfiguration(map.EntrancePosition, map.EntranceForward);
     internal InitialConfiguration TourEntrance => new InitialConfiguration(map.EntrancePosition, map.EntranceForward);
 
@@ -85,12 +89,18 @@ public sealed class TourCoordinator : MonoBehaviour
 
     private bool UsesAutoPilot => configuration != null &&
         configuration.movementController == GlobalConfiguration.MovementController.AutoPilot;
-    private bool UsesKeyboardGuidance => configuration != null &&
-        configuration.movementController == GlobalConfiguration.MovementController.Keyboard &&
-        sessionMode == TourExperimentMode.KeyboardGuidance;
-    private bool UsesDistribution => UsesAutoPilot && sessionMode >= TourExperimentMode.ExpectedResets &&
-        sessionMode <= TourExperimentMode.Full;
-    private bool UsesDynamicSemantics => UsesAutoPilot && sessionMode == TourExperimentMode.Full;
+    private bool UsesDualModel => sessionMode == TourExperimentMode.DualModel;
+    private bool UsesDistribution => sessionMode >= TourExperimentMode.ExpectedResets;
+    private bool UsesDynamicSemantics => sessionMode == TourExperimentMode.Full || UsesDualModel;
+    private float PlanningSpeed => configuration.movementController == GlobalConfiguration.MovementController.HMD
+        ? hmdScenarioWalkingSpeed : configuration.translationSpeed;
+    private RDWMotionModel MotionModel => TourStateMonitor.MotionModel(configuration.movementController);
+    private string MotionModelId => RDWMotionModelIds.ToId(MotionModel);
+    private RDWSnapshot CapturePrediction() => RDWStateMonitor.CaptureForTour(avatar.redirectionManager, MotionModel,
+        PlanningSpeed, MotionModel == RDWMotionModel.HmdWaypoint ? hmdScenarioTurnSpeed : configuration.rotationSpeed,
+        manualWaypointArrivalRadius);
+    private TourRuntimeSnapshot CaptureRuntime() => TourStateMonitor.Capture(configuration, avatar, step,
+        configuration.GetTime() - trialStartTime, stateVersion);
     private IEnumerable<string> RequiredIds => planRequest.requiredPoiIds.Union(requestedPoiIds, StringComparer.Ordinal);
     private float RemainingBudget => Mathf.Clamp(planRequest.timeBudgetSeconds - (configuration.GetTime() - trialStartTime),
         0, planRequest.timeBudgetSeconds);
@@ -140,7 +150,7 @@ public sealed class TourCoordinator : MonoBehaviour
         }
 
         if (configuration.avatarNum != 1 || configuration.runInBackstage || configuration.networkingMode ||
-            configuration.translationSpeed <= 0)
+            !(PlanningSpeed > 0) || float.IsInfinity(PlanningSpeed))
         {
             status = "The museum tour requires one local avatar in rendered mode and a positive planning speed.";
             return false;
@@ -152,36 +162,17 @@ public sealed class TourCoordinator : MonoBehaviour
             return false;
         }
 
-        bool usesKeyboard = configuration.movementController == GlobalConfiguration.MovementController.Keyboard;
-        if (usesKeyboard && mode != TourExperimentMode.Fixed && mode != TourExperimentMode.KeyboardGuidance)
-        {
-            status = "Keyboard tours support A Fixed or Keyboard Guidance.";
-            return false;
-        }
-
-        if (UsesAutoPilot && mode == TourExperimentMode.KeyboardGuidance)
-        {
-            status = "Keyboard Guidance is available only in Keyboard mode.";
-            return false;
-        }
-
-        if (!UsesAutoPilot && !usesKeyboard && mode != TourExperimentMode.Fixed)
-        {
-            status = "The selected tour mode is not available for this movement controller.";
-            return false;
-        }
-
         if (!map.TryLoad(out var mapError))
         {
             status = mapError;
             return false;
         }
 
-        experimentMode = mode;
+        decisionMode = mode;
         sessionMode = mode;
         sessionUsesHttp = fromHttp;
         optimizeAtPoi = mode != TourExperimentMode.Fixed;
-        planRequest = map.CreateRequest(userIntent.Trim(), budgetSeconds, configuration.translationSpeed);
+        planRequest = map.CreateRequest(userIntent.Trim(), budgetSeconds, PlanningSpeed);
         requestCancellation = new CancellationTokenSource();
         status = fromHttp ? "Requesting a tour plan…" : "Preparing the fixed tour plan…";
         StartCoroutine(LoadPlan(planRequest, fromHttp, requestGeneration, requestCancellation.Token));
@@ -190,7 +181,7 @@ public sealed class TourCoordinator : MonoBehaviour
 
     public bool RequestIntentUpdate(string userIntent, params string[] additionalRequiredPoiIds)
     {
-        if (!started || ended || !isActiveAndEnabled || (!UsesDynamicSemantics && !UsesKeyboardGuidance) ||
+        if (!started || ended || !isActiveAndEnabled || !UsesDynamicSemantics ||
             string.IsNullOrWhiteSpace(userIntent) || userIntent.Length > 1000 || additionalRequiredPoiIds == null ||
             additionalRequiredPoiIds.Any(id => !map.TryGetPoi(id, out _)))
             return false;
@@ -225,19 +216,19 @@ public sealed class TourCoordinator : MonoBehaviour
 
         planSource = fromHttp ? "http" : "fixed";
         string validationError = null;
-        if (error != null || !TourPlanning.TryValidate(map, request, response, configuration.translationSpeed, out validationError))
+        if (error != null || !TourPlanning.TryValidate(map, request, response, PlanningSpeed, out validationError))
         {
             string reason = error ?? validationError;
-            if (!fromHttp || (!UsesKeyboardGuidance && !string.Equals(request.intent, DefaultIntent, StringComparison.Ordinal)))
+            if (!UsesDualModel && (!fromHttp || !string.Equals(request.intent, DefaultIntent, StringComparison.Ordinal)))
             {
                 status = reason;
                 ReleaseRequest();
                 yield break;
             }
 
-            if (UsesKeyboardGuidance)
+            if (UsesDualModel)
             {
-                response = TourPlanning.CreateDeterministicFallback(map, request, configuration.translationSpeed);
+                response = TourPlanning.CreateDeterministicFallback(map, request, PlanningSpeed);
             }
             else
             {
@@ -247,14 +238,14 @@ public sealed class TourCoordinator : MonoBehaviour
             if (generation != requestGeneration || token.IsCancellationRequested)
                 yield break;
 
-            if (!TourPlanning.TryValidate(map, request, response, configuration.translationSpeed, out validationError))
+            if (!TourPlanning.TryValidate(map, request, response, PlanningSpeed, out validationError))
             {
                 status = validationError;
                 ReleaseRequest();
                 yield break;
             }
 
-            planSource = UsesKeyboardGuidance ? "local-deterministic-fallback" : "fixed-fallback";
+            planSource = UsesDualModel ? "local-deterministic-fallback" : "fixed-fallback";
             Debug.LogWarning("Tour planning fell back to a validated local tour. " + reason, this);
         }
 
@@ -285,7 +276,8 @@ public sealed class TourCoordinator : MonoBehaviour
             theme = plan.theme, intent = planRequest.intent, order = plan.visitOrder,
             planSource = planSource, adaptive = optimizeAtPoi, requiredCount = planRequest.requiredPoiIds.Length,
             mode = sessionMode.ToString(), participantCode = participantCode,
-            motionMode = configuration.movementController.ToString(), timeBudgetSeconds = planRequest.timeBudgetSeconds,
+            motionMode = configuration.movementController.ToString(), motionModel = MotionModelId,
+            nominalScenarioSpeed = PlanningSpeed, timeBudgetSeconds = planRequest.timeBudgetSeconds,
             requestedSamples = UsesDistribution ? predictionSettings.SampleCount : 0,
             randomSeed = predictionSettings.RandomSeed, riskWeight = DecisionRiskWeight,
             tailQuantile = DecisionQuantile, minimumSpeedMultiplier = predictionSettings.MinimumSpeedMultiplier,
@@ -363,7 +355,8 @@ public sealed class TourCoordinator : MonoBehaviour
         double expected = segmentDistribution?.ExpectedResetCount ??
             (segmentPrediction?.Feasible == true ? segmentPrediction.ResetCount : -1);
         feedback.Observe(expected, segmentDistribution?.ResetProbability, segmentDistribution?.Confidence,
-            arrival.resets, UsesDynamicSemantics, UsesAutoPilot ? predictionSettings.SampleCount : 0, adaptationSettings, arrival);
+            arrival.resets, UsesDynamicSemantics, UsesDistribution ? predictionSettings.SampleCount : 0, adaptationSettings, arrival);
+        arrival.motionModel = MotionModelId;
         arrival.elapsedSeconds = configuration.GetTime() - trialStartTime;
         arrival.clockSource = configuration.useSimulationTime ? "fixed_simulation" : "unity_game_time";
         arrival.simulatedSeconds = configuration.useSimulationTime ? arrival.elapsedSeconds : -1f;
@@ -388,10 +381,10 @@ public sealed class TourCoordinator : MonoBehaviour
     private void ContinueTour(string from, List<string> remaining, string firstPoi = null)
     {
         CancelRouteDecision();
-        if (UsesKeyboardGuidance)
+        if (UsesDualModel)
         {
             decisionCancellation = new CancellationTokenSource();
-            StartCoroutine(DecideKeyboardRoute(from, remaining, firstPoi, decisionCancellation));
+            StartCoroutine(DecideDualModelRoute(from, firstPoi, decisionCancellation));
             return;
         }
 
@@ -404,180 +397,185 @@ public sealed class TourCoordinator : MonoBehaviour
 
         string next = firstPoi ?? (optimizeAtPoi ? SelectNext(from, remaining) : remaining[0]);
         if (next == null)
-            Abort("No feasible route from " + from + ".");
+            Abort(stopReason ?? "No feasible route from " + from + ".");
         else
             Commit(from, next);
     }
 
-    private IEnumerator DecideKeyboardRoute(string from, List<string> remaining, string firstPoi,
-        CancellationTokenSource cancellation)
+    private IEnumerator DecideDualModelRoute(string from, string firstPoi, CancellationTokenSource cancellation)
     {
         var token = cancellation.Token;
         try
         {
-        while (!token.IsCancellationRequested && !ended)
-        {
-            var redirection = avatar.redirectionManager;
-            if (redirection.inReset)
+            while (!token.IsCancellationRequested && !ended)
             {
-                yield return null;
-                continue;
-            }
-
-            TourGuidanceState state;
-            try
-            {
-                state = KeyboardTourStateMonitor.Capture(configuration, redirection);
-            }
-            catch (InvalidOperationException error)
-            {
-                Abort(error.Message);
-                yield break;
-            }
-
-            remaining = RemainingOrder();
-            if (remaining.Count == 0)
-            {
-                handledIntentRevision = intentRevision;
-                avatar.ifMissionComplete = true;
-                yield break;
-            }
-            if (!TourKeyboardGuidance.TryBuildCandidates(map, from, remaining, firstPoi,
-                    configuration.translationSpeed, RemainingBudget, riskSettings.candidateLimit,
-                    state, out var candidates, out var candidateError, RequiredIds))
-            {
-                Abort(candidateError);
-                yield break;
-            }
-
-            var request = new TourGuidanceRequest
-            {
-                sessionId = log.SessionId,
-                decisionId = decisionId + 1,
-                stateVersion = stateVersion,
-                reason = from == TourMap.EntranceId ? "tour_start" : "poi_reached",
-                task = new TourGuidanceTask
+                if (avatar.redirectionManager.inReset)
                 {
-                    currentPoiId = from,
-                    intent = revisedIntent ?? planRequest.intent,
-                    theme = plan.theme,
-                    requiredPoiIds = RequiredIds.ToArray(),
-                    visitedPoiIds = arrivalOrder.ToArray(),
-                    remainingPoiIds = remaining.ToArray(),
-                    allowedTransitions = planRequest.routes.Select(route => new TourGuidanceTransition
-                    {
-                        from = route.from,
-                        to = route.to
-                    }).ToArray(),
-                    timeBudgetSeconds = planRequest.timeBudgetSeconds,
-                    remainingTimeSeconds = RemainingBudget
-                },
-                state = state,
-                candidates = candidates
-            };
-            int requestId = ++guidanceRequestSequence;
-            var requestTimer = Stopwatch.StartNew();
-            bool useService = sessionUsesHttp;
-            log.Write("guidance_request", step, request.decisionId, segmentId, CreateGuidanceEntry(request,
-                requestId, useService ? "http" : "local"));
-
-            TourGuidanceCandidate selected = null;
-            string failure = null;
-            string modelSource = "local-deterministic";
-            if (useService)
-            {
-                status = "Requesting Keyboard Guidance…";
-                TourGuidanceResponse response = null;
-                yield return HttpTourPlanner.RequestGuidance(plannerEndpoint, request,
-                    (value, error) => { response = value; failure = error; }, token,
-                    Mathf.Clamp(replanTimeoutSeconds, 1, 60));
-                if (token.IsCancellationRequested || ended)
-                    yield break;
-
-                if (stateVersion != request.stateVersion || log.SessionId != request.sessionId ||
-                    requestId != guidanceRequestSequence)
-                {
-                    log.Write("guidance_rejected", step, request.decisionId, segmentId,
-                        CreateGuidanceResultEntry(request, requestId, response, "The response is stale."));
+                    yield return null;
                     continue;
                 }
 
-                if (TourKeyboardGuidance.TryResolveResponse(request, response, stateVersion, map,
-                        configuration.translationSpeed, out selected, out var validationError))
+                List<string> remaining = RemainingOrder();
+                int revision = intentRevision;
+                int version = stateVersion;
+                RDWRouteOptimizer.Decision decision = null;
+                string reason = revision != handledIntentRevision ? "visitor_intent" :
+                    riskReplanPending ? "sustained_reset_risk" : null;
+                if (reason != null && from != TourMap.EntranceId)
                 {
-                    modelSource = response.modelSource;
-                    var accepted = CreateGuidanceResultEntry(request, requestId, response, null);
-                    accepted.elapsedMilliseconds = requestTimer.Elapsed.TotalMilliseconds;
-                    accepted.order = selected.visitOrder;
-                    log.Write("guidance_response", step, request.decisionId, segmentId, accepted);
+                    TourPlan replacement = null;
+                    if (sessionUsesHttp)
+                    {
+                        yield return TryReplan(from, remaining, null, revision, reason, token,
+                            (value, _) => replacement = value);
+                        if (token.IsCancellationRequested || ended)
+                            yield break;
+                        if (version != stateVersion)
+                            continue;
+                    }
+                    handledIntentRevision = revision;
+                    riskReplanPending = false;
+                    highRiskObservations = 0;
+                    if (replacement != null)
+                    {
+                        plan = replacement;
+                        remaining = RemainingOrder();
+                    }
                 }
-                else
-                {
-                    failure = response == null ? failure : validationError;
-                    log.Write(response == null ? "guidance_failed" : "guidance_rejected", step,
-                        request.decisionId, segmentId,
-                        CreateGuidanceResultEntry(request, requestId, response, failure));
-                }
-            }
-            else
-            {
-                failure = "The LLM service is disabled.";
-            }
 
-            request.task.remainingTimeSeconds = RemainingBudget;
-            if (selected != null && !TourKeyboardGuidance.TryValidateCandidateOrder(map, request, selected,
-                    configuration.translationSpeed, out failure))
-                selected = null;
-
-            if (selected == null)
-            {
-                var validCandidates = candidates.Where(candidate => TourKeyboardGuidance.TryValidateCandidateOrder(
-                    map, request, candidate, configuration.translationSpeed, out _)).ToArray();
-                selected = SelectFallback(validCandidates, remaining);
-                if (selected == null)
+                if (remaining.Count == 0)
                 {
-                    Abort(failure ?? "No legal local guidance candidate is available.");
+                    avatar.ifMissionComplete = true;
                     yield break;
                 }
 
-                var fallbackEntry = CreateGuidanceResultEntry(request, requestId, null, failure ?? "local_selection");
-                fallbackEntry.selectedCandidateId = selected.id;
-                fallbackEntry.modelSource = modelSource;
-                fallbackEntry.order = selected.visitOrder;
-                fallbackEntry.elapsedMilliseconds = requestTimer.Elapsed.TotalMilliseconds;
-                log.Write("guidance_fallback", step, request.decisionId, segmentId, fallbackEntry);
-            }
+                TourRuntimeSnapshot snapshot;
+                try
+                {
+                    snapshot = CaptureRuntime();
+                }
+                catch (InvalidOperationException error)
+                {
+                    Abort(error.Message);
+                    yield break;
+                }
 
-            try
-            {
-                request.state = KeyboardTourStateMonitor.Capture(configuration, redirection);
-            }
-            catch (InvalidOperationException error)
-            {
-                Abort(error.Message);
+                status = "Evaluating the remaining tour…";
+                yield return EvaluateRemainingRoutes(from, remaining, firstPoi, token, value => decision = value);
+                if (token.IsCancellationRequested || ended)
+                    yield break;
+                if (!IsCurrent(snapshot))
+                    continue;
+                ReportCandidates(from, decision, "model2_candidates");
+                if (decision?.Best == null)
+                {
+                    Abort(decision?.Failure ?? "No legal route is available.");
+                    yield break;
+                }
+
+                var required = new HashSet<string>(RequiredIds, StringComparer.Ordinal);
+                var evaluated = decision.Candidates.Where(candidate => candidate.Feasible)
+                    .OrderBy(candidate => candidate.Cost).ThenByDescending(candidate => candidate.Prediction.MinimumClearance)
+                    .ToArray();
+                var options = evaluated.Select((candidate, index) => new
+                {
+                    option = TourKeyboardGuidance.FromPrediction(map, from, snapshot.Pose, candidate, index,
+                        PlanningSpeed, required),
+                    candidate.Prediction
+                }).ToArray();
+                var predictions = options.ToDictionary(pair => pair.option, pair => pair.Prediction);
+                var request = new TourGuidanceRequest
+                {
+                    schemaVersion = TourGuidanceSchema.DualModelVersion,
+                    sessionId = log.SessionId,
+                    decisionId = decisionId + 1,
+                    stateVersion = snapshot.StateVersion,
+                    reason = from == TourMap.EntranceId ? "tour_start" : "poi_reached",
+                    task = new TourGuidanceTask
+                    {
+                        currentPoiId = from,
+                        intent = revisedIntent ?? planRequest.intent,
+                        theme = plan.theme,
+                        requiredPoiIds = RequiredIds.ToArray(),
+                        visitedPoiIds = arrivalOrder.ToArray(),
+                        remainingPoiIds = remaining.ToArray(),
+                        allowedTransitions = planRequest.routes.Select(route => new TourGuidanceTransition
+                        {
+                            from = route.from, to = route.to
+                        }).ToArray(),
+                        timeBudgetSeconds = planRequest.timeBudgetSeconds,
+                        remainingTimeSeconds = RemainingBudget
+                    },
+                    state = snapshot.Pose,
+                    runtime = snapshot,
+                    candidates = options.Select(pair => pair.option).ToArray()
+                };
+                request.candidates = request.candidates.Where(candidate =>
+                    TourKeyboardGuidance.TryValidateCandidateOrder(map, request, candidate, PlanningSpeed, out _)).ToArray();
+                if (request.candidates.Length == 0)
+                {
+                    Abort("No predicted route covers the remaining tour within its budget.");
+                    yield break;
+                }
+
+                int requestId = ++guidanceRequestSequence;
+                var timer = Stopwatch.StartNew();
+                log.Write("guidance_request", step, request.decisionId, segmentId,
+                    CreateGuidanceEntry(request, requestId, sessionUsesHttp ? "http" : "local"));
+
+                TourGuidanceResponse response = null;
+                string failure = "The model service is disabled.";
+                if (sessionUsesHttp)
+                {
+                    status = "Requesting a route from Model 2…";
+                    yield return HttpTourPlanner.RequestGuidance(plannerEndpoint, request,
+                        (value, error) => { response = value; failure = error; }, token,
+                        Mathf.Clamp(replanTimeoutSeconds, 1, 60));
+                }
+                if (token.IsCancellationRequested || ended)
+                    yield break;
+                if (!IsCurrent(snapshot))
+                {
+                    log.Write("guidance_rejected", step, request.decisionId, segmentId,
+                        CreateGuidanceResultEntry(request, requestId, response, "The decision state changed."));
+                    continue;
+                }
+
+                request.task.remainingTimeSeconds = RemainingBudget;
+                request.state = CaptureRuntime().Pose;
+                TourGuidanceCandidate selected = null;
+                if (response != null && !TourKeyboardGuidance.TryResolveResponse(request, response, stateVersion,
+                        map, PlanningSpeed, out selected, out failure))
+                {
+                    log.Write("guidance_rejected", step, request.decisionId, segmentId,
+                        CreateGuidanceResultEntry(request, requestId, response, failure));
+                }
+                else if (sessionUsesHttp && response == null)
+                {
+                    log.Write("guidance_failed", step, request.decisionId, segmentId,
+                        CreateGuidanceResultEntry(request, requestId, null, failure));
+                }
+
+                string source = selected != null ? response.modelSource : "local-deterministic";
+                string resultEvent = selected != null ? "guidance_response" : "guidance_fallback";
+                selected = selected ?? request.candidates.FirstOrDefault(candidate =>
+                    TourKeyboardGuidance.TryValidateCandidateOrder(map, request, candidate, PlanningSpeed, out _));
+                if (selected == null || !CanCommitDecision(request, requestId))
+                {
+                    Abort(failure ?? "No legal route can be committed at the current decision point.");
+                    yield break;
+                }
+
+                var result = CreateGuidanceResultEntry(request, requestId, response, failure);
+                result.modelSource = source;
+                result.selectedCandidateId = selected.id;
+                result.order = selected.visitOrder;
+                result.elapsedMilliseconds = timer.Elapsed.TotalMilliseconds;
+                log.Write(resultEvent, step, request.decisionId, segmentId, result);
+
+                Commit(from, selected.nextPoiId, predictions[selected].GetSegmentStatistics(0), selected.id, source);
                 yield break;
             }
-            bool responseIsCurrent = TourKeyboardGuidance.IsDecisionCurrent(log.SessionId, request.sessionId,
-                request.decisionId, decisionId + 1, request.stateVersion, stateVersion, stateVersion) &&
-                requestId == guidanceRequestSequence;
-            bool canCommit = TourKeyboardGuidance.CanCommit(started, ended, avatar.IsTourTrial,
-                configuration.experimentInProgress, avatar.ifInvalid, avatar.ifMissionComplete,
-                redirection.inReset, avatar.TourSegment != null,
-                avatar.ShouldHoldTourMovement, responseIsCurrent);
-            string commitError = null;
-            if (!canCommit || !TourKeyboardGuidance.TryValidateCandidateOrder(map, request, selected,
-                    configuration.translationSpeed, out commitError))
-            {
-                Abort(canCommit ? commitError : "The route decision is no longer at a legal commit point.");
-                yield break;
-            }
-
-            plan.visitOrder = arrivalOrder.Concat(selected.visitOrder).ToArray();
-            handledIntentRevision = intentRevision;
-            status = "Guidance source: " + modelSource;
-            Commit(from, selected.nextPoiId);
-            yield break;
-        }
         }
         finally
         {
@@ -589,13 +587,29 @@ public sealed class TourCoordinator : MonoBehaviour
         }
     }
 
-    private static TourGuidanceCandidate SelectFallback(TourGuidanceCandidate[] candidates,
-        IReadOnlyList<string> currentOrder)
+    private bool IsCurrent(TourRuntimeSnapshot snapshot)
     {
-        if (candidates == null || candidates.Length == 0)
-            return null;
-        string preferred = currentOrder != null && currentOrder.Count > 0 ? currentOrder[0] : null;
-        return candidates.FirstOrDefault(candidate => candidate.nextPoiId == preferred) ?? candidates[0];
+        if (snapshot.StateVersion != stateVersion || snapshot.Segment != avatar.TourSegment ||
+            snapshot.WaypointIndex != avatar.waypointIterator || avatar.redirectionManager.inReset)
+            return false;
+        if (snapshot.MotionModel != RDWMotionModel.HmdWaypoint)
+            return true;
+
+        // A tracked user can move while an asynchronous decision is pending.
+        if (TourStateMonitor.IsPoseCurrent(snapshot.Pose, CaptureRuntime().Pose))
+            return true;
+        stateVersion++;
+        return false;
+    }
+
+    private bool CanCommitDecision(TourGuidanceRequest request, int requestId)
+    {
+        bool isCurrent = requestId == guidanceRequestSequence &&
+            TourKeyboardGuidance.IsDecisionCurrent(log.SessionId, request.sessionId, request.decisionId,
+                decisionId + 1, request.stateVersion, stateVersion, stateVersion);
+        return TourKeyboardGuidance.CanCommit(started, ended, avatar.IsTourTrial, configuration.experimentInProgress,
+            avatar.ifInvalid, avatar.ifMissionComplete, avatar.redirectionManager.inReset, avatar.TourSegment != null,
+            avatar.ShouldHoldTourMovement, isCurrent);
     }
 
     private static TourSessionLog.Entry CreateGuidanceEntry(TourGuidanceRequest request, int requestId,
@@ -610,6 +624,9 @@ public sealed class TourCoordinator : MonoBehaviour
             intent = request.task.intent,
             theme = request.task.theme,
             modelSource = source,
+            motionModel = RDWMotionModelIds.ToId(request.runtime.MotionModel),
+            requiredPoiIds = request.task.requiredPoiIds,
+            elapsedSeconds = request.runtime.ElapsedSeconds,
             guidanceCandidates = TourKeyboardGuidance.ToLogRecords(request.candidates),
             virtualPositionUnityWorldXZ = new Vector2(request.state.virtualPositionMeters.x,
                 request.state.virtualPositionMeters.z),
@@ -637,6 +654,7 @@ public sealed class TourCoordinator : MonoBehaviour
             currentPoiId = request.task.currentPoiId,
             selectedCandidateId = response?.selectedCandidateId,
             modelSource = response?.modelSource,
+            motionModel = RDWMotionModelIds.ToId(request.runtime.MotionModel),
             fallbackReason = reason,
             resetEventVersion = request.state.resetEventVersion
         };
@@ -746,7 +764,7 @@ public sealed class TourCoordinator : MonoBehaviour
         string snapshotFailure = null;
         try
         {
-            snapshot = RDWStateMonitor.Capture(avatar.redirectionManager);
+            snapshot = CapturePrediction();
         }
         catch (InvalidOperationException error)
         {
@@ -799,6 +817,7 @@ public sealed class TourCoordinator : MonoBehaviour
     {
         ReportCandidates(from, decision, "before_replan");
         string currentTheme = plan.theme.Trim();
+        int version = stateVersion;
         var request = new TourReplanRequest
         {
             task = planRequest, currentPoiId = from, visitedPoiIds = arrivalOrder.ToArray(),
@@ -815,7 +834,11 @@ public sealed class TourCoordinator : MonoBehaviour
                     minimumClearance = candidate.Prediction.MinimumClearance,
                     cvar = (float)candidate.Cvar, predictedSeconds = candidate.Prediction.MaximumSimulatedSeconds,
                     feasible = candidate.Feasible
-                }).ToArray() ?? Array.Empty<TourCandidateRisk>(), reason = reason
+            }).ToArray() ?? Array.Empty<TourCandidateRisk>(), reason = reason,
+            context = UsesDualModel ? new TourModelContext
+            {
+                sessionId = log.SessionId, decisionId = decisionId + 1, stateVersion = version
+            } : null
         };
         var requestTimer = Stopwatch.StartNew();
         status = "Updating the remaining tour…";
@@ -844,10 +867,13 @@ public sealed class TourCoordinator : MonoBehaviour
         bool validated = false;
         if (revision != intentRevision)
             error = "The visitor updated the request before it completed.";
+        else if (version != stateVersion)
+            error = "The tour state changed before the request completed.";
         else if (error == null)
         {
-            validated = TourReplanning.TryValidate(map, request, response, configuration.translationSpeed, out error);
-            if (validated && response.visitOrder.Length > 0)
+            request.remainingTimeSeconds = RemainingBudget;
+            validated = TourReplanning.TryValidate(map, request, response, PlanningSpeed, out error);
+            if (validated && response.visitOrder.Length > 0 && !UsesDualModel)
             {
                 yield return EvaluateRemainingRoutes(from, response.visitOrder.ToList(), null, token, value => replacement = value);
                 if (token.IsCancellationRequested)
@@ -866,7 +892,8 @@ public sealed class TourCoordinator : MonoBehaviour
             poi = from, intent = revisedIntent, theme = response?.theme, order = response?.visitOrder,
             previousOrder = request.currentVisitOrder, requiredPoiIds = RequiredIds.ToArray(),
             feasible = accepted, semanticValidated = validated, status = error, reason = reason,
-            elapsedMilliseconds = requestTimer.Elapsed.TotalMilliseconds
+            elapsedMilliseconds = requestTimer.Elapsed.TotalMilliseconds, stateVersion = version,
+            modelSource = "model1", motionModel = MotionModelId
         });
         if (accepted)
             complete(response, replacement);
@@ -886,6 +913,7 @@ public sealed class TourCoordinator : MonoBehaviour
                     float.IsInfinity(prediction.MinimumClearance) ? 0 : prediction.MinimumClearance,
                 cvar = candidate.Cvar, riskCost = candidate.Cost, feasible = candidate.Feasible,
                 simulatedSeconds = prediction.MaximumSimulatedSeconds,
+                motionModel = prediction.MotionModelId, stateVersion = stateVersion,
                 speedScenarioResets = prediction.Baseline.Select(sample => sample.ResetCount).ToArray(),
                 completedSamples = prediction.Samples.Count(sample => sample.Feasible),
                 sampleSpeedMultipliers = prediction.SampleSpeedMultipliers.ToArray(),
@@ -905,7 +933,8 @@ public sealed class TourCoordinator : MonoBehaviour
             poi = best?.Route.Order[0], order = best?.Route.Order, feasible = best != null,
             meanResets = best?.Prediction.Statistics.ExpectedResetCount ?? -1,
             cvar = best?.Cvar ?? -1, riskCost = best?.Cost ?? -1,
-            elapsedMilliseconds = decision.ElapsedMilliseconds, status = decision.Failure
+            elapsedMilliseconds = decision.ElapsedMilliseconds, status = decision.Failure,
+            motionModel = MotionModelId, stateVersion = stateVersion
         });
     }
 
@@ -927,7 +956,8 @@ public sealed class TourCoordinator : MonoBehaviour
                 var entry = new TourSessionLog.Entry
                 {
                     poi = avatar.TourSegment.TargetPoiId, feasible = prediction.Feasible, status = prediction.Failure,
-                    reason = "after_reset", elapsedMilliseconds = prediction.ElapsedMilliseconds
+                    reason = "after_reset", elapsedMilliseconds = prediction.ElapsedMilliseconds,
+                    motionModel = prediction.MotionModelId, stateVersion = stateVersion
                 };
                 AddDistribution(entry, statistics, prediction.RequestedSampleCount);
                 log.Write("risk_refresh", step, decisionId, segmentId, entry);
@@ -948,7 +978,7 @@ public sealed class TourCoordinator : MonoBehaviour
         RDWSnapshot snapshot;
         try
         {
-            snapshot = RDWStateMonitor.Capture(avatar.redirectionManager);
+            snapshot = CapturePrediction();
         }
         catch (InvalidOperationException error)
         {
@@ -1014,6 +1044,7 @@ public sealed class TourCoordinator : MonoBehaviour
             wallSeconds = Time.realtimeSinceStartupAsDouble - trialStartWallTime,
             participantCode = participantCode, motionMode = configuration.movementController.ToString(),
             mode = sessionMode.ToString(), theme = plan.theme, requiredPoiIds = RequiredIds.ToArray(),
+            motionModel = MotionModelId,
             nextPredictionSampleCount = UsesDistribution ? feedback.GetSampleCount(predictionSettings.SampleCount) : 0
         };
         summary.requiredPoiCoverage = summary.requiredCount > 0 ? (float)summary.requiredVisited / summary.requiredCount : 1;
@@ -1028,7 +1059,16 @@ public sealed class TourCoordinator : MonoBehaviour
         string selected = null;
         int bestResetSum = int.MaxValue;
         float bestClearance = float.NegativeInfinity;
-        var snapshot = RDWStateMonitor.Capture(avatar.redirectionManager);
+        RDWSnapshot snapshot;
+        try
+        {
+            snapshot = CapturePrediction();
+        }
+        catch (InvalidOperationException error)
+        {
+            stopReason = error.Message;
+            return null;
+        }
         var timer = System.Diagnostics.Stopwatch.StartNew();
         TourPlanning.EvaluateOrders(map, from, remaining, snapshot, (order, results, milliseconds) =>
         {
@@ -1040,6 +1080,7 @@ public sealed class TourCoordinator : MonoBehaviour
                 poi = from, order = order, feasible = feasible, meanResets = resetSum / (float)results.Length,
                 speedScenarioResets = results.Select(result => result.ResetCount).ToArray(),
                 minimumClearance = clearance, elapsedMilliseconds = milliseconds,
+                motionModel = snapshot.MotionModelId, stateVersion = stateVersion,
                 status = feasible ? null : string.Join(", ", results.Where(result => !result.Feasible).Select(result => result.Failure))
             });
 
@@ -1055,12 +1096,14 @@ public sealed class TourCoordinator : MonoBehaviour
         {
             poi = selected, elapsedMilliseconds = timer.Elapsed.TotalMilliseconds, feasible = selected != null,
             meanResets = selected == null ? -1 : bestResetSum / 3f,
-            minimumClearance = selected == null ? 0 : bestClearance
+            minimumClearance = selected == null ? 0 : bestClearance,
+            motionModel = snapshot.MotionModelId, stateVersion = stateVersion
         });
         return selected;
     }
 
-    private void Commit(string from, string target, RDWResetStatistics distribution = null)
+    private void Commit(string from, string target, RDWResetStatistics distribution = null,
+        string selectedCandidateId = null, string modelSource = null)
     {
         if (!map.TryGetRoute(from, target, out var waypoints))
         {
@@ -1078,10 +1121,14 @@ public sealed class TourCoordinator : MonoBehaviour
         decisionId++;
         segmentId = segment.Id;
         segmentPrediction = null;
-        if (UsesAutoPilot)
+        try
         {
-            var snapshot = RDWStateMonitor.Capture(avatar.redirectionManager);
+            var snapshot = CapturePrediction();
             segmentPrediction = RDWRouteEvaluator.Evaluate(snapshot, new[] { segment.Waypoints }, 1f);
+        }
+        catch (InvalidOperationException error)
+        {
+            Debug.LogWarning(error.Message, this);
         }
         segmentDistribution = distribution;
         execution?.BeginSegment();
@@ -1093,9 +1140,9 @@ public sealed class TourCoordinator : MonoBehaviour
         var entry = new TourSessionLog.Entry
         {
             stateVersion = stateVersion,
-            guidanceRequestId = UsesKeyboardGuidance ? guidanceRequestSequence : 0,
-            selectedCandidateId = UsesKeyboardGuidance ? TourKeyboardGuidance.CandidateId(target) : null,
-            semanticValidated = UsesKeyboardGuidance,
+            guidanceRequestId = UsesDualModel ? guidanceRequestSequence : 0,
+            selectedCandidateId = selectedCandidateId, modelSource = modelSource, motionModel = MotionModelId,
+            semanticValidated = UsesDualModel,
             poi = target, waypoints = segment.Waypoints.ToArray(), plannedDistance = plannedDistance,
             hasSegmentPrediction = segmentPrediction != null,
             predictedResets = segmentPrediction?.ResetCount ?? -1, predictedArrivalSteps = segmentPrediction?.CompletedSteps ?? -1,
@@ -1225,31 +1272,16 @@ public sealed class TourCoordinator : MonoBehaviour
             GUILayout.Label("Time budget (seconds)");
             budgetText = GUILayout.TextField(budgetText, 6);
             useHttpPlanner = GUILayout.Toggle(useHttpPlanner, "Use LLM service");
-            if (UsesAutoPilot)
-                experimentMode = (TourExperimentMode)GUILayout.SelectionGrid((int)experimentMode,
-                    new[] { "A Fixed", "B Legacy", "C Expected", "D CVaR", "E Full" }, 3);
-            else if (configuration != null && configuration.movementController == GlobalConfiguration.MovementController.Keyboard)
-            {
-                int selectedMode = experimentMode == TourExperimentMode.KeyboardGuidance ? 1 : 0;
-                selectedMode = GUILayout.SelectionGrid(selectedMode, new[] { "A Fixed", "K Physical Guidance" }, 2);
-                experimentMode = selectedMode == 0 ? TourExperimentMode.Fixed : TourExperimentMode.KeyboardGuidance;
-                if (experimentMode == TourExperimentMode.KeyboardGuidance)
-                    GUILayout.Label("Uses live Keyboard state and legal Unity routes, without AutoPilot prediction.");
-            }
-            else
-                GUILayout.Label("A Fixed");
+            decisionMode = (TourExperimentMode)GUILayout.SelectionGrid((int)decisionMode,
+                new[] { "A Fixed", "B Legacy", "C Expected", "D CVaR", "E Full", "Dual Model" }, 3);
             if (GUILayout.Button(requestCancellation == null ? "Start tour" : "Replace pending request"))
-                BeginTour(intent, int.TryParse(budgetText, out int budget) ? budget : 0, useHttpPlanner,
-                    UsesAutoPilot || configuration != null &&
-                    configuration.movementController == GlobalConfiguration.MovementController.Keyboard
-                        ? experimentMode
-                        : TourExperimentMode.Fixed);
+                BeginTour(intent, int.TryParse(budgetText, out int budget) ? budget : 0, useHttpPlanner, decisionMode);
         }
 
         GUILayout.Label(status);
         if (started)
             GUILayout.Label("Visited: " + string.Join(", ", arrivalOrder));
-        if (started && !ended && (UsesDynamicSemantics || UsesKeyboardGuidance))
+        if (started && !ended && UsesDynamicSemantics)
         {
             GUILayout.Label("Update visitor intent");
             intent = GUILayout.TextField(intent, 1000);
@@ -1259,5 +1291,5 @@ public sealed class TourCoordinator : MonoBehaviour
         GUILayout.EndArea();
     }
 
-    private float DocumentHeight() => started && !ended && (UsesDynamicSemantics || UsesKeyboardGuidance) ? 185f : started || ended ? 88f : 285f;
+    private float DocumentHeight() => started && !ended && UsesDynamicSemantics ? 185f : started || ended ? 88f : 285f;
 }

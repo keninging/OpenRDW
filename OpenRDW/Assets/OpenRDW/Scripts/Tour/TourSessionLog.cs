@@ -38,6 +38,8 @@ internal sealed class TourSessionLog
         public string mode;
         public string participantCode;
         public string motionMode;
+        public string motionModel;
+        public float nominalScenarioSpeed;
         public int timeBudgetSeconds;
         public int randomSeed;
         public double riskWeight;

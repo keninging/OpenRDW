@@ -1,4 +1,4 @@
-"""Serve deterministic AutoPilot plans and Keyboard Guidance through the tour-planner HTTP handlers."""
+"""Serve deterministic semantic plans and route choices through the tour-planner HTTP handlers."""
 
 import argparse
 import json
@@ -22,8 +22,9 @@ class MockModel(BaseHTTPRequestHandler):
 
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         request = json.loads(payload["messages"][-1]["content"])
-        if request.get("schemaVersion") == "keyboard-guidance.v1":
-            if request["task"]["intent"] == "GuidanceProviderFailure":
+        if request.get("schemaVersion") in ("keyboard-guidance.v1", server.DUAL_GUIDANCE_VERSION):
+            task = request.get("semanticPlan", request.get("task"))
+            if task["intent"] == "GuidanceProviderFailure":
                 self.send_error(503)
                 return
             plan = self.model_guidance(request)
@@ -34,6 +35,8 @@ class MockModel(BaseHTTPRequestHandler):
                 "selectedOptionalPoiIds": optional,
                 "visitOrder": order,
             }
+            if "context" in request:
+                plan["context"] = request["context"]
         content = json.dumps({"choices": [{"message": {"content": json.dumps(plan)}}]}).encode("utf-8")
         try:
             self.send_response(200)
@@ -74,7 +77,7 @@ class MockModel(BaseHTTPRequestHandler):
 
     @staticmethod
     def model_guidance(request):
-        intent = request["task"]["intent"]
+        intent = request.get("semanticPlan", request.get("task"))["intent"]
         result = {
             "schemaVersion": request["schemaVersion"],
             "sessionId": request["sessionId"],

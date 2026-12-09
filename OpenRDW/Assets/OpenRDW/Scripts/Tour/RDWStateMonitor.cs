@@ -2,6 +2,40 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 
+/// <summary>
+/// Identifies the motion assumption used by the route predictor. The value is
+/// part of a prediction result so that estimates from an automatic walker and
+/// estimates from a real-input waypoint follower cannot be mixed silently.
+/// </summary>
+public enum RDWMotionModel
+{
+    AutoPilotShadow,
+    KeyboardWaypoint,
+    HmdWaypoint
+}
+
+public static class RDWMotionModelIds
+{
+    public const string AutoPilotShadow = "autopilot.shadow.v1";
+    public const string KeyboardWaypoint = "keyboard.waypoint.v1";
+    public const string HmdWaypoint = "hmd.waypoint.v1";
+
+    public static string ToId(RDWMotionModel model)
+    {
+        switch (model)
+        {
+            case RDWMotionModel.AutoPilotShadow:
+                return AutoPilotShadow;
+            case RDWMotionModel.KeyboardWaypoint:
+                return KeyboardWaypoint;
+            case RDWMotionModel.HmdWaypoint:
+                return HmdWaypoint;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(model), model, "Unknown RDW motion model.");
+        }
+    }
+}
+
 public sealed class RDWSnapshot
 {
     internal readonly RDWSimulationState State;
@@ -17,15 +51,24 @@ public sealed class RDWSnapshot
     internal readonly float ResetBuffer;
     internal readonly float ArrivalThreshold;
 
+    public RDWMotionModel MotionModel { get; }
+    public string MotionModelId => RDWMotionModelIds.ToId(MotionModel);
+
     public Vector2 PhysicalPosition => Utilities.FlattenedPos2D(State.GetPhysicalPosition(State.HeadPosition));
     public Vector2 PhysicalDirection => Utilities.FlattenedDir2D(State.GetPhysicalDirection(State.HeadDirection));
     public Vector2 VirtualPosition => Utilities.FlattenedPos2D(State.HeadPosition);
     public Vector2 VirtualDirection => Utilities.FlattenedDir2D(State.HeadDirection);
     public bool InReset => State.InReset;
 
-    internal RDWSnapshot(RedirectionManager manager)
+    internal RDWSnapshot(RedirectionManager manager) : this(manager, RDWMotionModel.AutoPilotShadow)
+    {
+    }
+
+    internal RDWSnapshot(RedirectionManager manager, RDWMotionModel motionModel,
+        float? translationSpeed = null, float? rotationSpeed = null, float? arrivalThreshold = null)
     {
         var configuration = manager.globalConfiguration;
+        MotionModel = motionModel;
         State = new RDWSimulationState
         {
             HeadPosition = Utilities.FlattenedPos3D(manager.headTransform.position),
@@ -51,14 +94,14 @@ public sealed class RDWSnapshot
         Obstacles = Array.AsReadOnly(obstacles);
 
         Step = 1f / configuration.targetFPS;
-        TranslationSpeed = configuration.translationSpeed;
-        RotationSpeed = configuration.rotationSpeed;
+        TranslationSpeed = translationSpeed ?? configuration.translationSpeed;
+        RotationSpeed = rotationSpeed ?? configuration.rotationSpeed;
         MinimumTranslationGain = configuration.MIN_TRANS_GAIN;
         MinimumRotationGain = configuration.MIN_ROT_GAIN;
         MaximumRotationGain = configuration.MAX_ROT_GAIN;
         CurvatureRadius = configuration.CURVATURE_RADIUS;
         ResetBuffer = configuration.RESET_TRIGGER_BUFFER;
-        ArrivalThreshold = configuration.distanceToWaypointThreshold;
+        ArrivalThreshold = arrivalThreshold ?? configuration.distanceToWaypointThreshold;
     }
 }
 
@@ -70,13 +113,69 @@ public static class RDWStateMonitor
             throw new ArgumentNullException(nameof(manager));
 
         GlobalConfiguration configuration = manager.globalConfiguration;
-        if (manager.headTransform == null || manager.trackingSpace == null || configuration == null ||
+        if (!HasCommonState(manager, configuration) ||
             configuration.movementController != GlobalConfiguration.MovementController.AutoPilot ||
-            !configuration.useSimulationTime || !IsPositive(configuration.targetFPS) || configuration.redirectedAvatars?.Count != 1 ||
-            configuration.trackingSpacePoints == null || configuration.trackingSpacePoints.Count < 3 ||
-            configuration.obstaclePolygons == null || !(manager.redirector is ThomasAPF_Redirector) ||
+            !configuration.useSimulationTime || !(manager.redirector is ThomasAPF_Redirector) ||
             !(manager.resetter is TwoOneTurnResetter))
             throw new InvalidOperationException("The tour predictor requires an initialized single-avatar fixed-step AutoPilot with ThomasAPF and TwoOneTurn.");
+
+        ValidateMotionParameters(configuration);
+        return new RDWSnapshot(manager, RDWMotionModel.AutoPilotShadow);
+    }
+
+    /// <summary>
+    /// Captures a value-only shadow state for any supported input mode. The
+    /// existing <see cref="Capture"/> method remains strict and is reserved
+    /// for the AutoPilot experiment predictor. This entry point is used by
+    /// shared route evaluation, where the input mode supplies the motion
+    /// assumption and the evaluator remains independent of live input.
+    /// </summary>
+    public static RDWSnapshot CaptureForTour(RedirectionManager manager, RDWMotionModel motionModel,
+        float? translationSpeed = null, float? rotationSpeed = null, float? arrivalThreshold = null)
+    {
+        if (manager == null)
+            throw new ArgumentNullException(nameof(manager));
+
+        GlobalConfiguration configuration = manager.globalConfiguration;
+        if (!HasCommonState(manager, configuration))
+            throw new InvalidOperationException("The tour predictor requires an initialized single-avatar tracking state.");
+
+        if (motionModel == RDWMotionModel.AutoPilotShadow)
+        {
+            return Capture(manager);
+        }
+        else if (motionModel == RDWMotionModel.KeyboardWaypoint &&
+                 configuration.movementController != GlobalConfiguration.MovementController.Keyboard)
+        {
+            throw new InvalidOperationException("The Keyboard waypoint model requires Keyboard movement mode.");
+        }
+        else if (motionModel == RDWMotionModel.HmdWaypoint &&
+                 configuration.movementController != GlobalConfiguration.MovementController.HMD)
+        {
+            throw new InvalidOperationException("The HMD waypoint model requires HMD movement mode.");
+        }
+
+        ValidateMotionParameters(configuration);
+        if (!Enum.IsDefined(typeof(RDWMotionModel), motionModel) ||
+            !(manager.redirector is ThomasAPF_Redirector) || !(manager.resetter is TwoOneTurnResetter) ||
+            !IsPositive(translationSpeed ?? configuration.translationSpeed) ||
+            !IsPositive(rotationSpeed ?? configuration.rotationSpeed) ||
+            !IsPositive(arrivalThreshold ?? configuration.distanceToWaypointThreshold))
+            throw new InvalidOperationException("Waypoint scenarios require ThomasAPF, TwoOneTurn and positive motion parameters.");
+        return new RDWSnapshot(manager, motionModel, translationSpeed, rotationSpeed, arrivalThreshold);
+    }
+
+    private static bool HasCommonState(RedirectionManager manager, GlobalConfiguration configuration)
+    {
+        return manager != null && manager.headTransform != null && manager.trackingSpace != null &&
+            configuration != null && IsPositive(configuration.targetFPS) &&
+            configuration.redirectedAvatars?.Count == 1 &&
+            configuration.trackingSpacePoints != null && configuration.trackingSpacePoints.Count >= 3 &&
+            configuration.obstaclePolygons != null;
+    }
+
+    private static void ValidateMotionParameters(GlobalConfiguration configuration)
+    {
         if (!IsPositive(configuration.translationSpeed) || !IsPositive(configuration.rotationSpeed) ||
             !IsPositive(configuration.CURVATURE_RADIUS) || !IsPositive(configuration.distanceToWaypointThreshold) ||
             !IsFinite(configuration.MIN_TRANS_GAIN) || !IsFinite(configuration.MIN_ROT_GAIN) ||
@@ -88,8 +187,6 @@ public static class RDWStateMonitor
             if (!IsFinitePolygon(polygon))
                 throw new InvalidOperationException("The tour predictor requires valid physical obstacle polygons.");
         }
-
-        return new RDWSnapshot(manager);
     }
 
     private static bool IsPositive(float value) => value > 0f && IsFinite(value);

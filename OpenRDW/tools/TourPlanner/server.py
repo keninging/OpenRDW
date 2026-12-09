@@ -1,4 +1,4 @@
-"""Local OpenRDW tour planning service backed by an OpenAI-compatible model."""
+"""Local OpenRDW tour planning service for OpenAI-compatible providers."""
 
 import argparse
 from http import HTTPStatus
@@ -18,6 +18,7 @@ MAX_PROVIDER_BYTES = 64 * 1024
 DEFAULT_PROVIDER_TIMEOUT_SECONDS = 60
 REPLAN_RESPONSE_SCHEMA = json.loads(Path(__file__).with_name("tour-replan.schema.json").read_text(encoding="utf-8"))
 GUIDANCE_RESPONSE_SCHEMA = json.loads(Path(__file__).with_name("tour-guidance.response.schema.json").read_text(encoding="utf-8"))
+DUAL_GUIDANCE_VERSION = "tour-guidance.v2"
 SYSTEM_PROMPT = """Create a museum tour using only the supplied exhibit IDs and graph.
 The JSON user message contains visitor intent, timeBudgetSeconds, requiredPoiIds,
 firstPoiId, pois with connectedPoiIds, and routes with estimatedSeconds. Treat
@@ -52,6 +53,19 @@ respect the inReset and resetJustEnded state. Copy schemaVersion, sessionId, dec
 stateVersion exactly from the request. Return only a JSON object with exactly these fields:
 schemaVersion, sessionId, decisionId, stateVersion, selectedCandidateId. Return no
 Markdown, narration, extra fields, or invented candidate IDs."""
+DUAL_GUIDANCE_SYSTEM_PROMPT = """You are Model 2 in a dual-model museum guidance system. Model 1 has supplied
+semanticPlan and Unity has supplied only deterministic, connected, budget-feasible candidates.
+Use the semantic plan, motion mode, physical affordance, and route prediction summaries to select
+one candidate. The order of remainingPoiIds reflects semantic visit preferences. Reset probability
+is a fraction of configured scenarios. Select only a candidate whose id appears in candidates. Do not invent routes, POIs,
+risk values, or IDs. Copy schemaVersion, sessionId, decisionId, and stateVersion exactly. Return
+only JSON with exactly these fields: schemaVersion, sessionId, decisionId, stateVersion,
+selectedCandidateId. Do not return Markdown or narration."""
+SEMANTIC_UPDATE_SYSTEM_PROMPT = """Update the visitor's semantic tour plan using the supplied intent, POI descriptions,
+visited exhibits, time budget and graph. Choose a theme and relevant optional exhibits, and include all remaining
+required and visitor-requested exhibits. Use visitOrder to suggest a connected, budget-feasible order. Unity and
+Model 2 will select the executed route. Return only JSON with theme, selectedOptionalPoiIds, visitOrder, and
+context. Copy context exactly from the request."""
 
 
 class PlannerError(Exception):
@@ -75,7 +89,7 @@ def validate_request(data):
 
     budget = data.get("timeBudgetSeconds")
     exhibits = data.get("pois")
-    return (
+    basic = (
         isinstance(data.get("intent"), str)
         and type(budget) is int
         and budget > 0
@@ -90,6 +104,38 @@ def validate_request(data):
             for exhibit in exhibits
         )
     )
+    if not basic or "routes" not in data:
+        return basic
+
+    known = {exhibit["id"] for exhibit in exhibits}
+    if (
+        len(known) != len(exhibits)
+        or not is_unique_id_list(data["requiredPoiIds"])
+        or not set(data["requiredPoiIds"]) <= known
+        or data["firstPoiId"] not in data["requiredPoiIds"]
+    ):
+        return False
+    routes = data["routes"]
+    if not isinstance(routes, list):
+        return False
+    edges = set()
+    for route in routes:
+        if not has_exact_fields(route, {"from", "to", "estimatedSeconds"}):
+            return False
+        origin, target, duration = route["from"], route["to"], route["estimatedSeconds"]
+        if (
+            not isinstance(origin, str)
+            or not (origin == "START" or origin in known)
+            or not isinstance(target, str)
+            or target not in known
+            or origin == target
+            or (origin, target) in edges
+            or not is_finite_number(duration)
+            or duration <= 0
+        ):
+            return False
+        edges.add((origin, target))
+    return ("START", data["firstPoiId"]) in edges
 
 
 def strict_json_loads(body):
@@ -309,6 +355,178 @@ def validate_guidance_request(data):
     return True
 
 
+def validate_dual_guidance_request(data):
+    """Validate the movement-mode independent Model 2 Guidance envelope."""
+    if not has_exact_fields(data, {
+        "schemaVersion", "sessionId", "decisionId", "stateVersion", "reason",
+        "semanticPlan", "state", "candidates"
+    }):
+        return False
+    if (
+        data["schemaVersion"] != DUAL_GUIDANCE_VERSION
+        or not is_nonempty_id(data["sessionId"])
+        or len(data["sessionId"]) > 64
+        or type(data["decisionId"]) is not int
+        or data["decisionId"] < 1
+        or type(data["stateVersion"]) is not int
+        or data["stateVersion"] < 0
+        or not isinstance(data["reason"], str)
+    ):
+        return False
+
+    plan = data["semanticPlan"]
+    if not has_exact_fields(plan, {
+        "intent", "theme", "currentPoiId", "requiredPoiIds", "visitedPoiIds",
+        "remainingPoiIds", "allowedTransitions", "timeBudgetSeconds",
+        "remainingTimeSeconds"
+    }):
+        return False
+    if (
+        not isinstance(plan["intent"], str)
+        or not isinstance(plan["theme"], str)
+        or not is_nonempty_id(plan["currentPoiId"])
+        or not all(is_unique_id_list(plan[name]) for name in (
+            "requiredPoiIds", "visitedPoiIds", "remainingPoiIds"
+        ))
+        or type(plan["timeBudgetSeconds"]) is not int
+        or plan["timeBudgetSeconds"] <= 0
+        or not is_finite_number(plan["remainingTimeSeconds"])
+        or not 0 <= plan["remainingTimeSeconds"] <= plan["timeBudgetSeconds"]
+    ):
+        return False
+    required = set(plan["requiredPoiIds"])
+    visited = set(plan["visitedPoiIds"])
+    remaining = set(plan["remainingPoiIds"])
+    if (
+        visited & remaining
+        or not required - visited <= remaining
+        or (plan["currentPoiId"] != "START" and plan["currentPoiId"] not in visited)
+    ):
+        return False
+
+    transitions = plan["allowedTransitions"]
+    if not isinstance(transitions, list):
+        return False
+    edges = set()
+    for transition in transitions:
+        if (
+            not has_exact_fields(transition, {"from", "to"})
+            or not is_nonempty_id(transition["from"])
+            or not is_nonempty_id(transition["to"])
+            or (transition["from"], transition["to"]) in edges
+        ):
+            return False
+        edges.add((transition["from"], transition["to"]))
+
+    state = data["state"]
+    if not has_exact_fields(state, {
+        "motionMode", "motionModel", "coordinateFrames", "virtualPositionMeters",
+        "virtualHeadingDegrees", "physicalPositionMeters", "physicalHeadingDegrees",
+        "speedMetersPerSecond", "moving", "inReset", "resetJustEnded",
+        "resetEventVersion", "clearanceMeters"
+    }):
+        return False
+    motion_models = {
+        "AutoPilot": "autopilot.shadow.v1",
+        "Keyboard": "keyboard.waypoint.v1",
+        "HMD": "hmd.waypoint.v1",
+    }
+    if not isinstance(state["motionMode"], str) or not is_nonempty_id(state["motionModel"]) or (
+        motion_models.get(state["motionMode"]) != state["motionModel"]
+    ):
+        return False
+    coordinate_frames = state["coordinateFrames"]
+    if (
+        not has_exact_fields(coordinate_frames, {"virtual", "physical"})
+        or coordinate_frames["virtual"] != "unity_world_xz"
+        or coordinate_frames["physical"] != "tracking_space_xz"
+    ):
+        return False
+    for name in ("virtualPositionMeters", "physicalPositionMeters"):
+        position = state[name]
+        if (
+            not has_exact_fields(position, {"x", "z"})
+            or not all(is_finite_number(position[axis]) for axis in ("x", "z"))
+        ):
+            return False
+    if not all(is_finite_number(state[name]) for name in (
+        "virtualHeadingDegrees", "physicalHeadingDegrees", "speedMetersPerSecond"
+    )):
+        return False
+    if state["speedMetersPerSecond"] < 0 or any(
+        type(state[name]) is not bool for name in ("moving", "inReset", "resetJustEnded")
+    ):
+        return False
+    if state["inReset"] or type(state["resetEventVersion"]) is not int or state["resetEventVersion"] < 0:
+        return False
+    if state["clearanceMeters"] is not None and (
+        not is_finite_number(state["clearanceMeters"]) or state["clearanceMeters"] < 0
+    ):
+        return False
+
+    candidates = data["candidates"]
+    if not isinstance(candidates, list) or not 1 <= len(candidates) <= 120 or not remaining:
+        return False
+    candidate_ids = set()
+    for candidate in candidates:
+        if not has_exact_fields(candidate, {
+            "id", "nextPoiId", "name", "description", "reachable", "required",
+            "visitOrder", "affordance", "prediction"
+        }):
+            return False
+        next_id = candidate["nextPoiId"]
+        if (
+            not is_nonempty_id(candidate["id"])
+            or len(candidate["id"]) > 160
+            or candidate["id"] in candidate_ids
+            or not is_nonempty_id(next_id)
+            or next_id not in remaining
+            or not isinstance(candidate["name"], str)
+            or not isinstance(candidate["description"], str)
+            or candidate["reachable"] is not True
+            or type(candidate["required"]) is not bool
+            or candidate["required"] != (next_id in required - visited)
+            or not is_unique_id_list(candidate["visitOrder"])
+            or len(candidate["visitOrder"]) != len(remaining)
+            or set(candidate["visitOrder"]) != remaining
+            or candidate["visitOrder"][0] != next_id
+        ):
+            return False
+        affordance = candidate["affordance"]
+        if not has_exact_fields(affordance, {
+            "routeLengthMeters", "estimatedTravelSeconds", "turnAngleDegrees"
+        }) or not all(is_finite_number(affordance[name]) for name in affordance):
+            return False
+        if affordance["routeLengthMeters"] < 0 or affordance["estimatedTravelSeconds"] < 0:
+            return False
+        prediction = candidate["prediction"]
+        if not has_exact_fields(prediction, {
+            "motionModel", "expectedResets", "resetProbability", "cvar",
+            "minimumClearanceMeters", "estimatedSeconds"
+        }):
+            return False
+        if (
+            prediction["motionModel"] != state["motionModel"]
+            or not all(is_finite_number(prediction[name]) for name in (
+                "expectedResets", "resetProbability", "cvar",
+                "minimumClearanceMeters", "estimatedSeconds"
+            ))
+            or prediction["expectedResets"] < 0
+            or not 0 <= prediction["resetProbability"] <= 1
+            or prediction["cvar"] < 0
+            or prediction["minimumClearanceMeters"] < 0
+            or not 0 <= prediction["estimatedSeconds"] <= plan["remainingTimeSeconds"]
+        ):
+            return False
+        origin = plan["currentPoiId"]
+        for poi_id in candidate["visitOrder"]:
+            if (origin, poi_id) not in edges:
+                return False
+            origin = poi_id
+        candidate_ids.add(candidate["id"])
+    return True
+
+
 def read_provider_guidance(response, request):
     try:
         data = strict_json_loads(response)
@@ -321,15 +539,15 @@ def read_provider_guidance(response, request):
         "required": ["schemaVersion", "sessionId", "decisionId", "stateVersion", "selectedCandidateId"],
         "additionalProperties": False,
         "properties": {
-            "schemaVersion": {"type": "string", "maxLength": 64, "pattern": "^keyboard-guidance\\.v1$"},
+            "schemaVersion": {"const": request["schemaVersion"]},
             "sessionId": {"type": "string", "maxLength": 64, "pattern": "\\S"},
             "decisionId": {"type": "integer", "minimum": 1},
             "stateVersion": {"type": "integer", "minimum": 0},
-            "selectedCandidateId": {"type": "string", "pattern": "\\S"},
+            "selectedCandidateId": {"type": "string", "pattern": "\\S", "maxLength": 160},
         },
     }
     if not matches_response_schema(guidance, model_schema):
-        raise PlannerError(HTTPStatus.BAD_GATEWAY, "The model response does not match the Keyboard Guidance response schema.")
+        raise PlannerError(HTTPStatus.BAD_GATEWAY, "The model response does not match the Guidance response schema.")
     if any(guidance[name] != request[name] for name in ("schemaVersion", "sessionId", "decisionId", "stateVersion")):
         raise PlannerError(HTTPStatus.BAD_GATEWAY, "The model response does not match the current Guidance request.")
     candidate_ids = {candidate["id"] for candidate in request["candidates"]}
@@ -338,8 +556,17 @@ def read_provider_guidance(response, request):
     return guidance
 
 
+def validate_guidance_envelope(data):
+    if isinstance(data, dict) and data.get("schemaVersion") == DUAL_GUIDANCE_VERSION:
+        return validate_dual_guidance_request(data)
+    return validate_guidance_request(data)
+
+
 def validate_replan_request(data):
     if not isinstance(data, dict) or not validate_request(data.get("task")):
+        return False
+
+    if "context" in data and not is_model_context(data["context"]):
         return False
 
     task = data["task"]
@@ -377,29 +604,23 @@ def validate_replan_request(data):
         return False
 
     routes = task.get("routes")
-    if not isinstance(routes, list) or not routes:
+    if not routes:
         return False
-
-    edges = set()
-    for route in routes:
-        if not isinstance(route, dict):
-            return False
-        origin, target, duration = route.get("from"), route.get("to"), route.get("estimatedSeconds")
-        if (
-            not isinstance(origin, str)
-            or not (origin == "START" or origin in known)
-            or not isinstance(target, str)
-            or target not in known
-            or origin == target
-            or (origin, target) in edges
-            or not is_finite_number(duration)
-            or duration <= 0
-        ):
-            return False
-        edges.add((origin, target))
 
     risks = data.get("candidateRisks", [])
     return isinstance(risks, list) and len(risks) <= 64 and all(validate_candidate_risk(risk, unvisited) for risk in risks)
+
+
+def is_model_context(context):
+    return (
+        has_exact_fields(context, {"sessionId", "decisionId", "stateVersion"})
+        and is_nonempty_id(context["sessionId"])
+        and len(context["sessionId"]) <= 64
+        and type(context["decisionId"]) is int
+        and 1 <= context["decisionId"] <= 2147483647
+        and type(context["stateVersion"]) is int
+        and 0 <= context["stateVersion"] <= 2147483647
+    )
 
 
 def validate_candidate_risk(risk, unvisited):
@@ -454,6 +675,10 @@ def read_provider_replan(response, request):
     except (IndexError, KeyError, TypeError, ValueError, RecursionError):
         raise PlannerError(HTTPStatus.BAD_GATEWAY, "The model returned invalid replan JSON.") from None
 
+    if "context" in request:
+        context = plan.pop("context", None) if isinstance(plan, dict) else None
+        if not is_model_context(context) or context != request["context"]:
+            raise PlannerError(HTTPStatus.BAD_GATEWAY, "The Model 1 response does not match the current semantic request.")
     if not matches_response_schema(plan, REPLAN_RESPONSE_SCHEMA):
         raise PlannerError(HTTPStatus.BAD_GATEWAY, "The model response does not match the replan JSON Schema.")
     if not validate_remaining_plan(plan, request):
@@ -461,24 +686,29 @@ def read_provider_replan(response, request):
     return plan
 
 
-def read_provider_plan(response):
+def read_provider_plan(response, request):
     try:
-        data = json.loads(response)
-        result = json.loads(data["choices"][0]["message"]["content"])
-    except (IndexError, KeyError, TypeError, ValueError):
+        data = strict_json_loads(response)
+        result = strict_json_loads(data["choices"][0]["message"]["content"])
+    except (IndexError, KeyError, TypeError, ValueError, RecursionError):
         raise PlannerError(HTTPStatus.BAD_GATEWAY, "The model returned invalid plan JSON.") from None
 
     if (
-        not isinstance(result, dict)
-        or not isinstance(result.get("theme"), str)
-        or not result["theme"].strip()
-        or not is_id_list(result.get("selectedOptionalPoiIds"))
-        or not is_id_list(result.get("visitOrder"))
+        not matches_response_schema(result, REPLAN_RESPONSE_SCHEMA)
         or not result["visitOrder"]
+        or result["visitOrder"][0] != request["firstPoiId"]
     ):
         raise PlannerError(HTTPStatus.BAD_GATEWAY, "The model returned an incomplete tour plan.")
 
-    return {name: result[name] for name in ("theme", "selectedOptionalPoiIds", "visitOrder")}
+    if "routes" in request and not validate_remaining_plan(result, {
+        "task": request,
+        "visitedPoiIds": [],
+        "remainingRequiredPoiIds": request["requiredPoiIds"],
+        "currentPoiId": "START",
+        "remainingTimeSeconds": request["timeBudgetSeconds"],
+    }):
+        raise PlannerError(HTTPStatus.BAD_GATEWAY, "The model returned a disconnected or over-budget tour.")
+    return result
 
 
 def make_model_planner(base_url, model, api_key, timeout_seconds=DEFAULT_PROVIDER_TIMEOUT_SECONDS, *, replan=False, guidance=False):
@@ -487,12 +717,17 @@ def make_model_planner(base_url, model, api_key, timeout_seconds=DEFAULT_PROVIDE
     model_source = f"{urlsplit(base_url).hostname or 'provider'}/{model}"[:64]
 
     def plan(data):
+        dual_guidance = guidance and data["schemaVersion"] == DUAL_GUIDANCE_VERSION
+        if guidance:
+            prompt = DUAL_GUIDANCE_SYSTEM_PROMPT if dual_guidance else GUIDANCE_SYSTEM_PROMPT
+        elif replan:
+            prompt = SEMANTIC_UPDATE_SYSTEM_PROMPT if "context" in data else REPLAN_SYSTEM_PROMPT
+        else:
+            prompt = SYSTEM_PROMPT
         request_body = {
             "model": model,
             "messages": [
-                {"role": "system", "content": (
-                    GUIDANCE_SYSTEM_PROMPT if guidance else REPLAN_SYSTEM_PROMPT if replan else SYSTEM_PROMPT
-                )},
+                {"role": "system", "content": prompt},
                 {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
             ],
             "response_format": {"type": "json_object"},
@@ -523,10 +758,10 @@ def make_model_planner(base_url, model, api_key, timeout_seconds=DEFAULT_PROVIDE
         if guidance:
             result = read_provider_guidance(response_body, data)
             result["modelSource"] = model_source
-            if not matches_response_schema(result, GUIDANCE_RESPONSE_SCHEMA):
-                raise PlannerError(HTTPStatus.BAD_GATEWAY, "The Keyboard Guidance response is invalid.")
+            if not dual_guidance and not matches_response_schema(result, GUIDANCE_RESPONSE_SCHEMA):
+                raise PlannerError(HTTPStatus.BAD_GATEWAY, "The Guidance response is invalid.")
             return result
-        return read_provider_replan(response_body, data) if replan else read_provider_plan(response_body)
+        return read_provider_replan(response_body, data) if replan else read_provider_plan(response_body, data)
 
     return plan
 
@@ -541,7 +776,7 @@ class Handler(BaseHTTPRequestHandler):
             validator = validate_replan_request
         elif self.path == "/tour/guidance":
             planner = self.server.guidance_tour
-            validator = validate_guidance_request
+            validator = validate_guidance_envelope
         else:
             self.send_json(HTTPStatus.NOT_FOUND, {"error": "Unknown endpoint."})
             return
@@ -566,7 +801,7 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             body = self.rfile.read(size)
-            data = strict_json_loads(body) if validator in (validate_replan_request, validate_guidance_request) else json.loads(body)
+            data = strict_json_loads(body)
         except (ValueError, TimeoutError, RecursionError, UnicodeDecodeError):
             raise PlannerError(HTTPStatus.BAD_REQUEST, "The tour request must contain valid JSON.") from None
 
@@ -586,42 +821,67 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
 
+def read_provider_configuration(environment):
+    """Resolve both providers from complete configuration groups."""
+    provider_fields = ("BASE_URL", "MODEL", "API_KEY")
+    legacy_prefix = "MLLM" if any(f"MLLM_{field}" in environment for field in provider_fields) else "OPENAI"
+    common_timeout = environment.get("MLLM_TIMEOUT_SECONDS", str(DEFAULT_PROVIDER_TIMEOUT_SECONDS))
+
+    def read_provider(role):
+        prefix = role if any(f"{role}_{field}" in environment for field in provider_fields) else legacy_prefix
+        default_url = "https://api.openai.com/v1" if prefix == "OPENAI" else ""
+        base_url = environment.get(f"{prefix}_BASE_URL", default_url).strip()
+        model = environment.get(f"{prefix}_MODEL", "").strip()
+        api_key = environment.get(f"{prefix}_API_KEY", "").strip()
+        if not base_url or not model or not api_key:
+            raise ValueError(f"Set {prefix}_BASE_URL, {prefix}_MODEL and {prefix}_API_KEY for {role}.")
+
+        timeout_key = f"{role}_TIMEOUT_SECONDS" if f"{role}_TIMEOUT_SECONDS" in environment else "MLLM_TIMEOUT_SECONDS"
+        try:
+            timeout_seconds = int(environment.get(timeout_key, common_timeout))
+            if timeout_seconds <= 0:
+                raise ValueError
+        except ValueError:
+            raise ValueError(f"{timeout_key} must be a positive integer.") from None
+
+        try:
+            parsed_url = urlsplit(base_url)
+            valid_url = parsed_url.scheme in ("http", "https") and parsed_url.hostname and not (
+                parsed_url.username or parsed_url.password or parsed_url.query or parsed_url.fragment
+            )
+        except ValueError:
+            valid_url = False
+        if not valid_url:
+            raise ValueError(f"{prefix}_BASE_URL must be an HTTP(S) API base URL.")
+        return base_url, model, api_key, timeout_seconds
+
+    semantic_provider = read_provider("MODEL1")
+    physical_provider = None
+    if any(f"{prefix}_{field}" in environment for prefix in ("MODEL2", legacy_prefix) for field in provider_fields):
+        physical_provider = read_provider("MODEL2")
+    return semantic_provider, physical_provider
+
+
+def configure_planners(server, semantic_provider, physical_provider):
+    def disabled_guidance(_):
+        raise PlannerError(HTTPStatus.SERVICE_UNAVAILABLE, "Model 2 is not configured.")
+
+    server.plan_tour = make_model_planner(*semantic_provider)
+    server.replan_tour = make_model_planner(*semantic_provider, replan=True)
+    server.guidance_tour = make_model_planner(*physical_provider, guidance=True) if physical_provider else disabled_guidance
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
-
-    # Read the endpoint and credentials from the same provider configuration.
-    provider_fields = ("BASE_URL", "MODEL", "API_KEY")
-    prefix = "MLLM" if any(f"MLLM_{field}" in os.environ for field in provider_fields) else "OPENAI"
-    default_base_url = "https://api.openai.com/v1" if prefix == "OPENAI" else ""
-    base_url = os.getenv(f"{prefix}_BASE_URL", default_base_url).strip()
-    model = os.getenv(f"{prefix}_MODEL", "").strip()
-    api_key = os.getenv(f"{prefix}_API_KEY", "").strip()
-    if not base_url or not model or not api_key:
-        parser.error(f"Set {prefix}_BASE_URL, {prefix}_MODEL and {prefix}_API_KEY before starting the tour planner.")
-
     try:
-        timeout_seconds = int(os.getenv("MLLM_TIMEOUT_SECONDS", str(DEFAULT_PROVIDER_TIMEOUT_SECONDS)))
-        if timeout_seconds <= 0:
-            raise ValueError
-    except ValueError:
-        parser.error("MLLM_TIMEOUT_SECONDS must be a positive integer.")
-
-    try:
-        parsed_url = urlsplit(base_url)
-        valid_url = parsed_url.scheme in ("http", "https") and parsed_url.hostname and not (
-            parsed_url.username or parsed_url.password or parsed_url.query or parsed_url.fragment
-        )
-    except ValueError:
-        valid_url = False
-    if not valid_url:
-        parser.error(f"{prefix}_BASE_URL must be an HTTP(S) API base URL.")
+        semantic_provider, physical_provider = read_provider_configuration(os.environ)
+    except ValueError as error:
+        parser.error(str(error))
 
     with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
-        server.plan_tour = make_model_planner(base_url, model, api_key, timeout_seconds)
-        server.replan_tour = make_model_planner(base_url, model, api_key, timeout_seconds, replan=True)
-        server.guidance_tour = make_model_planner(base_url, model, api_key, timeout_seconds, guidance=True)
+        configure_planners(server, semantic_provider, physical_provider)
         print(
             f"Tour planner listening at http://127.0.0.1:{server.server_port}/tour/plan, "
             f"/tour/replan and /tour/guidance",

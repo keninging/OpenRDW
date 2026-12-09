@@ -139,6 +139,22 @@ def model_guidance(request, candidate_id="candidate-robot"):
     }
 
 
+def dual_guidance_request(motion="Keyboard", model="keyboard.waypoint.v1"):
+    request = guidance_request()
+    request["schemaVersion"] = server.DUAL_GUIDANCE_VERSION
+    request["semanticPlan"] = request.pop("task")
+    request["state"].update(motionMode=motion, motionModel=model)
+    for candidate in request["candidates"]:
+        candidate["affordance"] = {
+            field: candidate.pop(field) for field in ("routeLengthMeters", "estimatedTravelSeconds", "turnAngleDegrees")
+        }
+        candidate["prediction"] = {
+            "motionModel": model, "expectedResets": 2.0, "resetProbability": 0.8,
+            "cvar": 3.0, "minimumClearanceMeters": 0.2, "estimatedSeconds": 35.0,
+        }
+    return request
+
+
 def model_plan(*order, optional=()):
     return {"theme": "Science and computing", "visitOrder": list(order), "selectedOptionalPoiIds": list(optional)}
 
@@ -385,6 +401,82 @@ class TourPlannerIntegrationTests(unittest.TestCase):
 
         self.provider.reply = (200, "a" * server.MAX_PROVIDER_BYTES, 0)
         self.assertEqual(self.post("/tour/replan", replan_request())[0], 502)
+
+    def test_dual_guidance_accepts_all_motion_models_and_multiple_orders_with_one_next_poi(self):
+        for motion, model in (("Keyboard", "keyboard.waypoint.v1"), ("HMD", "hmd.waypoint.v1"),
+                              ("AutoPilot", "autopilot.shadow.v1")):
+            with self.subTest(motion=motion):
+                request = dual_guidance_request(motion, model)
+                alternate = dict(request["candidates"][0], id="same-first-poi")
+                request["candidates"].append(alternate)
+                chosen = model_guidance(request, "same-first-poi")
+                self.provider.reply = (200, json.dumps(chosen), 0)
+                status, response = self.post("/tour/guidance", request)
+                self.assertEqual((status, response["selectedCandidateId"]), (200, "same-first-poi"))
+                self.assertEqual(self.provider.last_request[1]["messages"][0]["content"],
+                                 server.DUAL_GUIDANCE_SYSTEM_PROMPT)
+
+    def test_dual_guidance_rejects_invalid_metrics_and_obligations_before_provider(self):
+        request = dual_guidance_request()
+        request["candidates"][0]["prediction"]["estimatedSeconds"] = 76.0
+        self.assertEqual(self.post("/tour/guidance", request)[0], 400)
+        request = dual_guidance_request()
+        request["candidates"][0]["prediction"]["motionModel"] = "autopilot.shadow.v1"
+        self.assertEqual(self.post("/tour/guidance", request)[0], 400)
+        request = dual_guidance_request()
+        request["candidates"][0]["visitOrder"].pop()
+        self.assertEqual(self.post("/tour/guidance", request)[0], 400)
+        self.assertIsNone(self.provider.last_request)
+
+    def test_dual_guidance_rejects_unknown_selection_and_stale_version(self):
+        request = dual_guidance_request()
+        for result in (model_guidance(request, "invented"),
+                       dict(model_guidance(request), stateVersion=request["stateVersion"] - 1)):
+            self.provider.reply = (200, json.dumps(result), 0)
+            self.assertEqual(self.post("/tour/guidance", request)[0], 502)
+
+    def test_versioned_model1_replan_rejects_stale_and_illegal_results(self):
+        request = replan_request()
+        request["candidateRisks"] = []
+        request["context"] = {"sessionId": "session", "decisionId": 2, "stateVersion": 5}
+        plan = model_plan("HISTORY_01", "ROBOT_01", "SPACE_01", optional=("HISTORY_01",))
+        self.provider.reply = (200, json.dumps(dict(plan, context=request["context"])), 0)
+        self.assertEqual(self.post("/tour/replan", request), (200, plan))
+        self.assertEqual(self.provider.last_request[1]["messages"][0]["content"], server.SEMANTIC_UPDATE_SYSTEM_PROMPT)
+        stale = dict(request["context"], stateVersion=4)
+        self.provider.reply = (200, json.dumps(dict(plan, context=stale)), 0)
+        self.assertEqual(self.post("/tour/replan", request)[0], 502)
+        self.provider.reply = (200, json.dumps(dict(model_plan(), context=request["context"])), 0)
+        self.assertEqual(self.post("/tour/replan", request)[0], 502)
+
+    def test_model1_and_model2_report_provider_timeout_and_failure(self):
+        base = f"http://127.0.0.1:{self.provider.server_port}/v1"
+        semantic_request = replan_request()
+        semantic_request["context"] = {"sessionId": "session", "decisionId": 2, "stateVersion": 5}
+        for endpoint, field, options, request in (
+            ("replan", "replan_tour", {"replan": True}, semantic_request),
+            ("guidance", "guidance_tour", {"guidance": True}, dual_guidance_request()),
+        ):
+            with self.subTest(endpoint=endpoint):
+                current = getattr(self.service, field)
+                try:
+                    setattr(self.service, field, server.make_model_planner(
+                        base, "mock-model", "fake-key", timeout_seconds=0.1, **options))
+                    self.provider.reply = (200, "", 0.3)
+                    self.assertEqual(self.post(f"/tour/{endpoint}", request)[0], 504)
+                    self.provider.reply = (503, "", 0)
+                    self.assertEqual(self.post(f"/tour/{endpoint}", request)[0], 502)
+                finally:
+                    setattr(self.service, field, current)
+
+    def test_models_can_use_independent_providers_or_only_model1(self):
+        env = {"MODEL1_BASE_URL": "http://localhost:8001/v1", "MODEL1_MODEL": "semantic", "MODEL1_API_KEY": "one"}
+        self.assertEqual(server.read_provider_configuration(env), (
+            ("http://localhost:8001/v1", "semantic", "one", 60), None))
+        env.update(MODEL2_BASE_URL="http://localhost:8002/v1", MODEL2_MODEL="physical", MODEL2_API_KEY="two",
+                   MODEL2_TIMEOUT_SECONDS="12")
+        self.assertEqual(server.read_provider_configuration(env)[1],
+                         ("http://localhost:8002/v1", "physical", "two", 12))
 
 
 if __name__ == "__main__":

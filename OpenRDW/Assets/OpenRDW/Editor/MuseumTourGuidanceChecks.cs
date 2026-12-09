@@ -161,6 +161,28 @@ public static class MuseumTourGuidanceChecks
         Require(HttpTourPlanner.ParseGuidance(validJson.Replace("\"stateVersion\":7", "\"stateVersion\":7," +
                 "\"stateVersion\":8")) == null,
             "Duplicate response properties must be rejected.");
+
+        request.schemaVersion = TourGuidanceSchema.DualModelVersion;
+        request.runtime = new TourRuntimeSnapshot(state, RDWMotionModel.HmdWaypoint, null, 0, 12, 0.5f, 7);
+        selected.visitOrder = new[] { "C", "B" };
+        selected.id = "route:0";
+        selected.prediction = new TourRouteRisk
+        {
+            motionModel = RDWMotionModelIds.HmdWaypoint, expectedResets = 1.2, resetProbability = 0.8,
+            cvar = 2, minimumClearanceMeters = 0.1f, estimatedSeconds = 50f
+        };
+        var wire = Newtonsoft.Json.Linq.JObject.Parse(HttpTourPlanner.SerializeGuidance(request));
+        Require((string)wire["state"]["motionModel"] == RDWMotionModelIds.HmdWaypoint &&
+            wire["semanticPlan"] != null && wire["task"] == null &&
+            (double)wire["candidates"][1]["prediction"]["expectedResets"] == 1.2,
+            "The v2 wire request must contain the semantic plan and scenario risk.");
+        response.schemaVersion = request.schemaVersion;
+        response.selectedCandidateId = selected.id;
+        Require(TourKeyboardGuidance.TryResolveResponse(request, response, request.stateVersion, map,
+            1f, out resolved, out _) && resolved == selected, "The predicted HMD candidate should resolve.");
+        request.task.remainingTimeSeconds = 49f;
+        Require(!TourKeyboardGuidance.TryResolveResponse(request, response, request.stateVersion, map,
+            1f, out _, out _), "A model choice that no longer fits the forecast budget must be rejected.");
     }
 
     private static void CheckExecutionGuardsAndResetOrdering()

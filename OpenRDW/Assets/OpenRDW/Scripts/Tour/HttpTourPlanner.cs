@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -70,7 +71,7 @@ public static class HttpTourPlanner
         }
 
         int requestTimeout = timeoutSeconds > 0 ? timeoutSeconds : DefaultTimeoutSeconds;
-        byte[] payload = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(request));
+        byte[] payload = Encoding.UTF8.GetBytes(SerializeGuidance(request));
         if (payload.Length > MaximumReplanBytes)
         {
             onComplete(null, "The tour guidance request is too large.");
@@ -114,7 +115,7 @@ public static class HttpTourPlanner
                 }
                 else if (webRequest.result == UnityWebRequest.Result.Success)
                 {
-                    TourGuidanceResponse response = ParseGuidance(bounded.ReadText());
+                    TourGuidanceResponse response = ParseGuidance(bounded.ReadText(), request.schemaVersion);
                     onComplete(response, response == null ? "The guidance service returned an invalid response." : null);
                 }
                 else
@@ -140,7 +141,7 @@ public static class HttpTourPlanner
         }
 
         int requestTimeout = timeoutSeconds > 0 ? timeoutSeconds : DefaultTimeoutSeconds;
-        var payload = Encoding.UTF8.GetBytes(JsonUtility.ToJson(request));
+        var payload = Encoding.UTF8.GetBytes(replan ? JsonConvert.SerializeObject(request) : JsonUtility.ToJson(request));
         if (replan && payload.Length > MaximumReplanBytes)
         {
             onComplete(null, "The tour replan request is too large.");
@@ -235,7 +236,36 @@ public static class HttpTourPlanner
         return true;
     }
 
-    internal static TourGuidanceResponse ParseGuidance(string json)
+    internal static string SerializeGuidance(TourGuidanceRequest request)
+    {
+        if (request.schemaVersion != TourGuidanceSchema.DualModelVersion)
+            return JsonConvert.SerializeObject(request);
+
+        var state = request.state;
+        return JsonConvert.SerializeObject(new
+        {
+            request.schemaVersion, request.sessionId, request.decisionId, request.stateVersion, request.reason,
+            semanticPlan = request.task,
+            state = new
+            {
+                motionMode = request.runtime.MotionModel == RDWMotionModel.HmdWaypoint ? "HMD" :
+                    request.runtime.MotionModel == RDWMotionModel.KeyboardWaypoint ? "Keyboard" : "AutoPilot",
+                motionModel = RDWMotionModelIds.ToId(request.runtime.MotionModel),
+                state.coordinateFrames, state.virtualPositionMeters, state.virtualHeadingDegrees,
+                state.physicalPositionMeters, state.physicalHeadingDegrees, state.speedMetersPerSecond,
+                state.moving, state.inReset, state.resetJustEnded, state.resetEventVersion, state.clearanceMeters
+            },
+            candidates = request.candidates.Select(candidate => new
+            {
+                candidate.id, candidate.nextPoiId, candidate.name, candidate.description, candidate.reachable,
+                candidate.required, candidate.visitOrder,
+                affordance = new { candidate.routeLengthMeters, candidate.estimatedTravelSeconds, candidate.turnAngleDegrees },
+                candidate.prediction
+            })
+        });
+    }
+
+    internal static TourGuidanceResponse ParseGuidance(string json, string schemaVersion = TourGuidanceSchema.Version)
     {
         if (string.IsNullOrWhiteSpace(json) || json.Length > MaximumReplanBytes)
             return null;
@@ -273,12 +303,12 @@ public static class HttpTourPlanner
                     string.IsNullOrWhiteSpace(sessionId) || sessionId.Length > 64 ||
                     string.IsNullOrWhiteSpace(candidateId) || candidateId.Length > 160 ||
                     string.IsNullOrWhiteSpace(modelSource) || modelSource.Length > 64 ||
-                    !string.Equals((string)data["schemaVersion"], TourGuidanceSchema.Version, StringComparison.Ordinal))
+                    !string.Equals((string)data["schemaVersion"], schemaVersion, StringComparison.Ordinal))
                     return null;
 
                 return new TourGuidanceResponse
                 {
-                    schemaVersion = TourGuidanceSchema.Version,
+                    schemaVersion = schemaVersion,
                     sessionId = sessionId,
                     decisionId = (int)decision,
                     stateVersion = (int)version,

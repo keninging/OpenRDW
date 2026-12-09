@@ -804,10 +804,11 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: d97f4f04aa3aa6e4abc407f0d0d45fcc, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
-  movementController: 1
+  movementController: 2
   runInBackstage: 0
   loadFromTxt: 0
   multiCmdFiles: 0
+  tourCoordinator: {fileID: 0}
   useSimulationTime: 0
   overviewModeEveryTrial: 0
   firstPersonView: 0

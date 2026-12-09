@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Newtonsoft.Json;
 using UnityEngine;
 
 [Serializable]
@@ -53,6 +54,16 @@ public sealed class TourReplanRequest
     public string userIntent;
     public string[] userRequestedPoiIds = Array.Empty<string>();
     public string reason;
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+    public TourModelContext context;
+}
+
+[Serializable]
+public sealed class TourModelContext
+{
+    public string sessionId;
+    public int decisionId;
+    public int stateVersion;
 }
 
 [Serializable]

@@ -4,6 +4,7 @@ using Newtonsoft.Json;
 public static class TourGuidanceSchema
 {
     public const string Version = "keyboard-guidance.v1";
+    public const string DualModelVersion = "tour-guidance.v2";
 }
 
 [Serializable]
@@ -70,6 +71,18 @@ public sealed class TourGuidanceCandidate
     public bool reachable;
     public bool required;
     public string[] visitOrder = Array.Empty<string>();
+    [JsonIgnore] public TourRouteRisk prediction;
+}
+
+[Serializable]
+public sealed class TourRouteRisk
+{
+    public string motionModel;
+    public double expectedResets;
+    public double resetProbability;
+    public double cvar;
+    public float minimumClearanceMeters;
+    public float estimatedSeconds;
 }
 
 [Serializable]
@@ -83,6 +96,7 @@ public sealed class TourGuidanceRequest
     public TourGuidanceTask task;
     public TourGuidanceState state;
     public TourGuidanceCandidate[] candidates = Array.Empty<TourGuidanceCandidate>();
+    [JsonIgnore] internal TourRuntimeSnapshot runtime;
 }
 
 [Serializable]
@@ -106,4 +120,5 @@ internal sealed class TourGuidanceCandidateLog
     public float turnAngleDegrees;
     public bool required;
     public string[] visitOrder;
+    public TourRouteRisk prediction;
 }

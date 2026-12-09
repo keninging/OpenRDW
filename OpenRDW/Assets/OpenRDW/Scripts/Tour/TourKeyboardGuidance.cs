@@ -8,6 +8,41 @@ internal static class TourKeyboardGuidance
     private const int MaximumOrderSearchNodes = 8192;
     private const float NumericTolerance = 0.02f;
 
+    internal static TourGuidanceCandidate FromPrediction(TourMap map, string from, TourGuidanceState state,
+        RDWRouteOptimizer.Candidate candidate, int index, float walkingSpeed, HashSet<string> required)
+    {
+        string next = candidate.Route.Order[0];
+        map.TryGetPoi(next, out var poi);
+        var leg = candidate.Route.Segments[0];
+        float length = map.GetRouteLength(from, leg);
+        Vector2 direction = leg[0] - new Vector2(state.virtualPositionMeters.x, state.virtualPositionMeters.z);
+        var prediction = candidate.Prediction;
+        return new TourGuidanceCandidate
+        {
+            id = "route:" + index.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            nextPoiId = next,
+            name = poi.displayName ?? "",
+            description = poi.description ?? "",
+            reachable = true,
+            required = required.Contains(next),
+            visitOrder = candidate.Route.Order,
+            routeLengthMeters = length,
+            estimatedTravelSeconds = length / walkingSpeed,
+            turnAngleDegrees = direction.sqrMagnitude > 0f
+                ? Mathf.DeltaAngle(state.virtualHeadingDegrees, KeyboardTourStateMonitor.HeadingDegrees(direction))
+                : 0f,
+            prediction = new TourRouteRisk
+            {
+                motionModel = prediction.MotionModelId,
+                expectedResets = prediction.Statistics.ExpectedResetCount,
+                resetProbability = prediction.Statistics.ResetProbability,
+                cvar = candidate.Cvar,
+                minimumClearanceMeters = prediction.MinimumClearance,
+                estimatedSeconds = prediction.MaximumSimulatedSeconds
+            }
+        };
+    }
+
     internal static bool TryBuildCandidates(TourMap map, string currentPoiId, List<string> remainingPoiIds,
         string requiredFirstPoiId, float walkingSpeed, float remainingSeconds, int candidateLimit,
         TourGuidanceState state, out TourGuidanceCandidate[] candidates, out string error,
@@ -101,7 +136,7 @@ internal static class TourKeyboardGuidance
     {
         selected = null;
         error = "The guidance response is missing or has a different schema version.";
-        if (request == null || response == null || response.schemaVersion != TourGuidanceSchema.Version)
+        if (request == null || response == null || response.schemaVersion != request.schemaVersion)
             return false;
 
         error = "The guidance response belongs to a different session, decision or state version.";
@@ -141,13 +176,16 @@ internal static class TourKeyboardGuidance
         TourGuidanceCandidate candidate, float walkingSpeed, out string error)
     {
         error = "The guidance request or candidate is incomplete.";
+        bool dualModel = request?.schemaVersion == TourGuidanceSchema.DualModelVersion;
         if (map == null || request?.task == null || candidate == null ||
-            request.schemaVersion != TourGuidanceSchema.Version || request.state == null ||
+            (!dualModel && request.schemaVersion != TourGuidanceSchema.Version) || request.state == null ||
             !IsValidState(request.state) || request.state.inReset || !IsFinite(walkingSpeed) || walkingSpeed <= 0f)
             return false;
 
         error = "The candidate must be reachable from the current POI and included in the remaining POIs.";
-        if (!candidate.reachable || candidate.id != CandidateId(candidate.nextPoiId) ||
+        if (!candidate.reachable || (dualModel
+                ? !request.candidates.Contains(candidate)
+                : candidate.id != CandidateId(candidate.nextPoiId)) ||
             request.task.remainingPoiIds == null ||
             !request.task.remainingPoiIds.Contains(candidate.nextPoiId, StringComparer.Ordinal) ||
             !map.TryGetRoute(request.task.currentPoiId, candidate.nextPoiId, out _))
@@ -171,7 +209,12 @@ internal static class TourKeyboardGuidance
         }
 
         error = "The candidate order contains a disconnected, unknown or over-budget route.";
-        if (!TryMeasureOrder(map, request.task.currentPoiId, candidate.visitOrder, out float routeLength) ||
+        if (!IsFinite(request.task.remainingTimeSeconds) || request.task.remainingTimeSeconds < 0f ||
+            (dualModel && (request.runtime == null || candidate.prediction == null ||
+                candidate.prediction.motionModel != RDWMotionModelIds.ToId(request.runtime.MotionModel) ||
+                !IsFinite(candidate.prediction.estimatedSeconds) || candidate.prediction.estimatedSeconds < 0f ||
+                candidate.prediction.estimatedSeconds > request.task.remainingTimeSeconds)) ||
+            !TryMeasureOrder(map, request.task.currentPoiId, candidate.visitOrder, out float routeLength) ||
             routeLength / walkingSpeed > request.task.remainingTimeSeconds ||
             !IsFinite(candidate.routeLengthMeters) ||
             Mathf.Abs(candidate.routeLengthMeters - map.GetRouteLength(request.task.currentPoiId,
@@ -213,7 +256,8 @@ internal static class TourKeyboardGuidance
             estimatedTravelSeconds = candidate.estimatedTravelSeconds,
             turnAngleDegrees = candidate.turnAngleDegrees,
             required = candidate.required,
-            visitOrder = candidate.visitOrder
+            visitOrder = candidate.visitOrder,
+            prediction = candidate.prediction
         }).ToArray();
     }
 

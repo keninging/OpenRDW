@@ -24,7 +24,7 @@ public static class MuseumTourExperimentChecks
     private static readonly TourExperimentMode[] ExperimentModes =
     {
         TourExperimentMode.Fixed, TourExperimentMode.LegacyAdaptive, TourExperimentMode.ExpectedResets,
-        TourExperimentMode.RiskSensitive, TourExperimentMode.Full
+        TourExperimentMode.RiskSensitive, TourExperimentMode.Full, TourExperimentMode.DualModel
     };
 
     private static GlobalConfiguration configuration;
@@ -103,7 +103,7 @@ public static class MuseumTourExperimentChecks
     }
 
     // Launch with -batchmode -executeMethod MuseumTourExperimentChecks.Run, without -quit.
-    public static void Run() => RunBatch(Argument("-openrdwExperiment") ?? "ABCDE");
+    public static void Run() => RunBatch(Argument("-openrdwExperiment") ?? "ABCDEF");
 
     public static void RunOriginal() => RunBatch("O");
 
@@ -114,8 +114,8 @@ public static class MuseumTourExperimentChecks
 
         try
         {
-            Require(modes == "O" || modes.Length > 0 && modes.All(mode => mode >= 'A' && mode <= 'E') &&
-                modes.Distinct().Count() == modes.Length, "Use distinct experiment letters A through E.");
+            Require(modes == "O" || modes.Length > 0 && modes.All(mode => mode >= 'A' && mode <= 'F') &&
+                modes.Distinct().Count() == modes.Length, "Use distinct experiment letters A through F.");
             string expectation = Argument("-openrdwExpectReplan");
             bool updateIntent = Argument("-openrdwIntentUpdate") != null;
             Require(!updateIntent || modes == "E",
@@ -150,18 +150,8 @@ public static class MuseumTourExperimentChecks
         EditorSceneManager.OpenScene(Mode == 'O' ? OriginalPath : MuseumPath, OpenSceneMode.Single);
         var config = UnityEngine.Object.FindObjectOfType<GlobalConfiguration>();
         Require(config != null, "The scene has no GlobalConfiguration.");
-        if (Mode == 'O')
-        {
-            config.movementController = GlobalConfiguration.MovementController.AutoPilot;
-            config.useSimulationTime = true;
-        }
-        else
-        {
-            // These regression runs exercise the existing A–E AutoPilot conditions, independently
-            // of the Keyboard Guidance mode serialized for the MuseumTour development scene.
-            config.movementController = GlobalConfiguration.MovementController.AutoPilot;
-            config.useSimulationTime = true;
-        }
+        config.movementController = GlobalConfiguration.MovementController.AutoPilot;
+        config.useSimulationTime = true;
         if (Mode != 'O')
         {
             var redirect = UnityEngine.Object.FindObjectOfType<RedirectionManager>(true);
@@ -446,8 +436,17 @@ public static class MuseumTourExperimentChecks
         Require(resets == end.resets && resetStart == null && committed == null &&
             arrivals.SequenceEqual(end.order), "Trial summary did not reconcile with segment events.");
         ValidateMetrics(events, end);
-        if (Mode >= 'C')
+        if (Mode >= 'C' && Mode <= 'E')
             ValidateOptimization(events, first);
+        if (Mode == 'F')
+        {
+            Require(events.Count(entry => entry.eventName == "guidance_request") == arrivals.Count &&
+                events.Count(entry => entry.eventName == "guidance_response" ||
+                    entry.eventName == "guidance_fallback") == arrivals.Count,
+                "The AutoPilot dual-model trial is missing decision correlation.");
+        }
+        else
+            Require(events.All(entry => entry.eventName != "guidance_request"), "An A–E condition called Model 2.");
         if (HasArgument("-openrdwExerciseSustainedRisk"))
         {
             Require(events.Any(entry => entry.eventName == "risk_refresh") &&

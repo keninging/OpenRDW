@@ -62,7 +62,7 @@ public static class MuseumTourAuthoring
             var coordinatorData = new SerializedObject(coordinator);
             coordinatorData.FindProperty("map").objectReferenceValue = map;
             coordinatorData.FindProperty("configuration").objectReferenceValue = config;
-            coordinatorData.FindProperty("experimentMode").enumValueIndex = (int)TourExperimentMode.KeyboardGuidance;
+            coordinatorData.FindProperty("decisionMode").enumValueIndex = (int)TourExperimentMode.DualModel;
             coordinatorData.FindProperty("useHttpPlanner").boolValue = true;
             coordinatorData.ApplyModifiedPropertiesWithoutUndo();
             var configData = new SerializedObject(config);

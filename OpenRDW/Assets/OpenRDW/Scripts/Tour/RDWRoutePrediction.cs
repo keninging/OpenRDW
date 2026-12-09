@@ -62,10 +62,20 @@ public sealed class RDWRoutePrediction
     public float MinimumClearance { get; }
     public float MaximumSimulatedSeconds { get; }
     public double ElapsedMilliseconds { get; }
+    public RDWMotionModel MotionModel { get; }
+    public string MotionModelId => RDWMotionModelIds.ToId(MotionModel);
 
     internal RDWRoutePrediction(int requested, float[] speeds, RDWRouteEvaluation[] samples,
         RDWRouteEvaluation[] baseline, string failure, double elapsedMilliseconds)
+        : this(RDWMotionModel.AutoPilotShadow, requested, speeds, samples, baseline, failure, elapsedMilliseconds)
     {
+    }
+
+    internal RDWRoutePrediction(RDWMotionModel motionModel, int requested, float[] speeds,
+        RDWRouteEvaluation[] samples, RDWRouteEvaluation[] baseline, string failure,
+        double elapsedMilliseconds)
+    {
+        MotionModel = motionModel;
         RequestedSampleCount = requested;
         SampleSpeedMultipliers = Array.AsReadOnly(speeds);
         Samples = Array.AsReadOnly(samples);

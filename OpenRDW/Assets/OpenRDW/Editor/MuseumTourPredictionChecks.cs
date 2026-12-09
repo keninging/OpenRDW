@@ -106,6 +106,8 @@ public static class MuseumTourPredictionChecks
             redirection.targetWaypoint.position.Equals(waypoint) && redirection.ResetEventVersion == 0,
             "Prediction must leave live pose, cached state, Waypoint and Reset version unchanged.");
 
+        CheckMovementModes(configuration, redirection, shortRoute, settings);
+
         configuration.obstaclePolygons.Add(Square(-0.8f, -0.2f));
         var blockedSnapshot = RDWStateMonitor.Capture(redirection);
         configuration.obstaclePolygons[0].Clear();
@@ -125,6 +127,45 @@ public static class MuseumTourPredictionChecks
         Debug.Log($"Museum tour prediction checks passed. Route samples {prediction.Samples.Count}, baseline probes " +
             $"{prediction.Baseline.Count}, expected Resets {prediction.Statistics.ExpectedResetCount:F2}, " +
             $"minimum clearance {prediction.MinimumClearance:F3} m, elapsed {prediction.ElapsedMilliseconds:F1} ms.");
+    }
+
+    private static void CheckMovementModes(GlobalConfiguration configuration, RedirectionManager redirection,
+        IReadOnlyList<Vector2>[] route, RDWPredictionSettings settings)
+    {
+        var movement = redirection.gameObject.AddComponent<MovementManager>();
+        movement.redirectionManager = redirection;
+        foreach (GlobalConfiguration.MovementController mode in
+                 Enum.GetValues(typeof(GlobalConfiguration.MovementController)))
+        {
+            configuration.movementController = mode;
+            configuration.useSimulationTime = mode == GlobalConfiguration.MovementController.AutoPilot;
+            var state = TourStateMonitor.Capture(configuration, movement, 12, 0.5f, 4);
+            Require(state.Step == 12 && state.ElapsedSeconds == 0.5f && state.StateVersion == 4 &&
+                state.Segment == null && state.Pose.clearanceMeters > 0f &&
+                state.Pose.virtualPositionMeters.x == state.Pose.physicalPositionMeters.x,
+                "The shared state must preserve the pose and decision context for " + mode);
+
+            var scenario = RDWStateMonitor.CaptureForTour(redirection, state.MotionModel, 1.2f, 90f, 0.3f);
+            var result = RDWRouteEvaluator.Predict(scenario, route, settings);
+            Require(result.Feasible && result.MotionModel == state.MotionModel &&
+                result.Samples.All(sample => sample.MotionModel == state.MotionModel) &&
+                result.Statistics.ResetProbability == 0 && result.MinimumClearance > 0 &&
+                result.MaximumSimulatedSeconds >= 0, "The motion model must preserve the prediction contract for " + mode);
+
+            redirection.inReset = true;
+            var reset = TourStateMonitor.Capture(configuration, movement, 13, 0.6f, 5);
+            Require(reset.Pose.inReset && !reset.Pose.moving && reset.Pose.speedMetersPerSecond == 0f,
+                "A Reset must suppress walking speed in the shared snapshot.");
+            redirection.inReset = false;
+        }
+
+        var captured = TourStateMonitor.Capture(configuration, redirection);
+        redirection.headTransform.position += Vector3.right * 0.2f;
+        Require(!TourStateMonitor.IsPoseCurrent(captured, TourStateMonitor.Capture(configuration, redirection)),
+            "Mock HMD displacement must invalidate a captured decision pose.");
+        redirection.headTransform.position -= Vector3.right * 0.2f;
+        configuration.movementController = GlobalConfiguration.MovementController.AutoPilot;
+        configuration.useSimulationTime = true;
     }
 
     private static List<Vector2> Square(float minimum, float maximum)

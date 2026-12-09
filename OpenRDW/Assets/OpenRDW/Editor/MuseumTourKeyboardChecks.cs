@@ -13,6 +13,10 @@ public static class MuseumTourKeyboardChecks
     private const string MuseumPath = "Assets/OpenRDW/Scenes/MuseumTour.unity";
     private const string StageKey = "OpenRDW.KeyboardChecks.Stage";
     private const string DeadlineKey = "OpenRDW.KeyboardChecks.Deadline";
+    private const string ModesKey = "OpenRDW.KeyboardChecks.Modes";
+    private const string IndexKey = "OpenRDW.KeyboardChecks.Index";
+    private static TourExperimentMode Mode =>
+        (TourExperimentMode)(SessionState.GetString(ModesKey, "F")[SessionState.GetInt(IndexKey, 0)] - 'A');
     private static readonly string[] RequiredPois = { "AI_01", "ROBOT_01", "SPACE_01" };
     private enum Stage { Idle, Entering, Running, Leaving }
 
@@ -46,22 +50,32 @@ public static class MuseumTourKeyboardChecks
 
         try
         {
+            string modes = Argument("-openrdwKeyboardModes") ?? "F";
+            Require(modes.All(mode => mode >= 'A' && mode <= 'F') && modes.Distinct().Count() == modes.Length,
+                "Use distinct mode letters A through F.");
+            SessionState.SetString(ModesKey, modes);
+            SessionState.SetInt(IndexKey, 0);
             Directory.SetCurrentDirectory(Path.GetDirectoryName(Application.dataPath));
-            EditorSceneManager.OpenScene(MuseumPath, OpenSceneMode.Single);
-            var authored = UnityEngine.Object.FindObjectOfType<GlobalConfiguration>();
-            Require(authored != null && authored.movementController == GlobalConfiguration.MovementController.Keyboard &&
-                authored.avatarNum == 1 && !authored.networkingMode && !authored.runInBackstage,
-                "MuseumTour must use the authored one-avatar local Keyboard entry point.");
-            Require(UnityEngine.Object.FindObjectOfType<TourCoordinator>() != null, "Missing TourCoordinator.");
-            SessionState.SetFloat(DeadlineKey, (float)EditorApplication.timeSinceStartup + 240f);
-            SessionState.SetInt(StageKey, (int)Stage.Entering);
             EditorApplication.update += Update;
-            EditorApplication.EnterPlaymode();
+            StartMode();
         }
         catch (Exception error)
         {
             Fail(error);
         }
+    }
+
+    private static void StartMode()
+    {
+        EditorSceneManager.OpenScene(MuseumPath, OpenSceneMode.Single);
+        var authored = UnityEngine.Object.FindObjectOfType<GlobalConfiguration>();
+        Require(authored != null && authored.movementController == GlobalConfiguration.MovementController.Keyboard &&
+            !authored.useSimulationTime && authored.avatarNum == 1 && !authored.networkingMode && !authored.runInBackstage,
+            "MuseumTour must use the authored one-avatar local Keyboard entry point and real-time clock.");
+        Require(UnityEngine.Object.FindObjectOfType<TourCoordinator>() != null, "Missing TourCoordinator.");
+        SessionState.SetFloat(DeadlineKey, (float)EditorApplication.timeSinceStartup + 240f);
+        SessionState.SetInt(StageKey, (int)Stage.Entering);
+        EditorApplication.EnterPlaymode();
     }
 
     private static void Update()
@@ -79,7 +93,14 @@ public static class MuseumTourKeyboardChecks
                     Observe();
                     break;
                 case Stage.Leaving when !EditorApplication.isPlayingOrWillChangePlaymode:
-                    Finish(0);
+                    int index = SessionState.GetInt(IndexKey, 0) + 1;
+                    if (index >= SessionState.GetString(ModesKey, "F").Length)
+                        Finish(0);
+                    else
+                    {
+                        SessionState.SetInt(IndexKey, index);
+                        StartMode();
+                    }
                     break;
             }
         }
@@ -129,8 +150,8 @@ public static class MuseumTourKeyboardChecks
         if (endpoint == null || HasArgument("-openrdwKeyboardFast"))
             Time.captureFramerate = 60;
         KeyboardController.TestInput = ReadSyntheticKey;
-        Require(coordinator.BeginTour(intent, budget, endpoint != null, TourExperimentMode.KeyboardGuidance),
-            "The production Keyboard Guidance start request was rejected.");
+        Require(coordinator.BeginTour(intent, budget, endpoint != null, Mode),
+            "The production Keyboard start request was rejected.");
         SessionState.SetInt(StageKey, (int)Stage.Running);
         nextRead = EditorApplication.timeSinceStartup;
     }
@@ -205,7 +226,8 @@ public static class MuseumTourKeyboardChecks
         var plan = events.First();
         var end = events.Last();
         Require(plan.eventName == "plan" && end.eventName == "trial_end" &&
-            plan.motionMode == "Keyboard" && plan.mode == "KeyboardGuidance" &&
+            plan.motionMode == "Keyboard" && plan.mode == Mode.ToString() &&
+            plan.motionModel == RDWMotionModelIds.KeyboardWaypoint &&
             events.All(entry => entry.sessionId == plan.sessionId), "Keyboard session or event boundary differs.");
         Require(end.endState == 0 && end.tourCompleted && !end.overBudget,
             "Keyboard tour failed: " + end.status);
@@ -213,19 +235,26 @@ public static class MuseumTourKeyboardChecks
             end.order.Distinct().Count() == end.order.Length, "Required POI coverage or visit uniqueness failed.");
         Require(observedMovement && forwardSteps > 0 && turnSteps > 0,
             "The authored keyboard-controlled avatar did not move and turn through the synthetic key input.");
-        Require(events.All(entry => !entry.hasSegmentPrediction && !entry.observedPrediction && entry.requestedSamples == 0) &&
-            !events.Any(entry => entry.eventName == "risk_refresh" || entry.eventName == "candidate"),
-            "Keyboard unexpectedly invoked the AutoPilot prediction path.");
+        if (Mode >= TourExperimentMode.ExpectedResets)
+            Require(events.Any(entry => entry.eventName == "candidate" && entry.observedPrediction &&
+                entry.motionModel == RDWMotionModelIds.KeyboardWaypoint), "Keyboard risk prediction is missing.");
         Require(end.safetyViolationSteps == 0 && end.actualMinimumClearance > 0f,
             "A simulated movement crossed the physical boundary or obstacle geometry.");
 
         var requests = events.Where(entry => entry.eventName == "guidance_request").ToArray();
-        Require(requests.Length > 0 && requests.All(entry => entry.guidanceSchemaVersion == TourGuidanceSchema.Version &&
-            entry.guidanceCandidates != null && entry.guidanceCandidates.Length > 0 &&
-            entry.hasCurrentClearance && entry.currentClearanceMeters > 0f),
-            "Missing versioned candidates or valid physical clearance in the Keyboard guidance requests.");
-        Require(events.Any(entry => entry.eventName == "guidance_" + expectation),
-            "The expected guidance " + expectation + " event is missing.");
+        if (Mode == TourExperimentMode.DualModel)
+        {
+            Require(requests.Length > 0 && requests.All(entry =>
+                entry.guidanceSchemaVersion == TourGuidanceSchema.DualModelVersion &&
+                entry.guidanceCandidates != null && entry.guidanceCandidates.Length > 0 &&
+                entry.guidanceCandidates.All(candidate => candidate.prediction?.motionModel == RDWMotionModelIds.KeyboardWaypoint) &&
+                entry.hasCurrentClearance && entry.currentClearanceMeters > 0f),
+                "Missing versioned predictions or valid physical clearance in Model 2 requests.");
+            Require(events.Any(entry => entry.eventName == "guidance_" + expectation),
+                "The expected guidance " + expectation + " event is missing.");
+        }
+        else
+            Require(requests.Length == 0, "An A–E condition called Model 2.");
 
         TourSessionLog.Entry activeSegment = null;
         TourSessionLog.Entry resetStart = null;
@@ -244,7 +273,10 @@ public static class MuseumTourKeyboardChecks
             {
                 case "segment_committed":
                     Require(activeSegment == null && resetStart == null && entry.segmentId == arrivals.Count + 1 &&
-                        entry.waypoints.Length > 0 && requests.Any(request => request.decisionId == entry.decisionId),
+                        entry.waypoints.Length > 0 && (Mode != TourExperimentMode.DualModel ||
+                            requests.Any(request => request.decisionId == entry.decisionId &&
+                                request.stateVersion == entry.stateVersion && request.guidanceRequestId == entry.guidanceRequestId &&
+                                request.guidanceCandidates.Any(candidate => candidate.id == entry.selectedCandidateId))),
                         "A Keyboard segment committed outside a current legal Guidance decision.");
                     activeSegment = entry;
                     break;
@@ -277,7 +309,7 @@ public static class MuseumTourKeyboardChecks
             resetCount == end.resets && resetCount > 0, "Terminal events did not reconcile with POI and Reset history.");
         Require(events.Where(entry => entry.eventName == "segment_committed").Sum(entry => entry.waypoints.Length - 1) == waypoints,
             "Ordinary waypoint events do not reconcile with committed route corners.");
-        Debug.Log($"OPENRDW_KEYBOARD_PASS required={end.requiredVisited}/{end.requiredCount} resets={resetCount} " +
+        Debug.Log($"OPENRDW_KEYBOARD_PASS {Mode} required={end.requiredVisited}/{end.requiredCount} resets={resetCount} " +
             $"waypoints={waypoints} forwardSteps={forwardSteps} turnSteps={turnSteps} minClearance={end.actualMinimumClearance:F3} " +
             $"elapsed={end.elapsedSeconds:F2}s wall={end.wallSeconds:F2}s clock={end.clockSource} " +
             $"source=synthetic-legacy-keyboard expectedGuidance={expectation} log={lastLogPath}");

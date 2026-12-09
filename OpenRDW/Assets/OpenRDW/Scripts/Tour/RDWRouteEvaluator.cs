@@ -10,6 +10,8 @@ public sealed class RDWRouteEvaluation
     public string Failure { get; internal set; }
     public int ResetCount => ResetSteps.Count;
     public float MinimumClearance { get; internal set; }
+    public RDWMotionModel MotionModel { get; internal set; }
+    public string MotionModelId => RDWMotionModelIds.ToId(MotionModel);
     public float SimulatedSeconds { get; internal set; }
     public int CompletedSteps { get; internal set; }
     public Vector2 FinalPhysicalPosition { get; internal set; }
@@ -81,8 +83,8 @@ public static class RDWRouteEvaluator
 
         if (ReachedWorkLimit(cancellationToken, deadlineTimestamp))
             failure = GetWorkLimitFailure(cancellationToken);
-        return new RDWRoutePrediction(requested, speeds.ToArray(), samples.ToArray(), baseline.ToArray(), failure,
-            stopwatch.Elapsed.TotalMilliseconds);
+        return new RDWRoutePrediction(snapshot.MotionModel, requested, speeds.ToArray(), samples.ToArray(),
+            baseline.ToArray(), failure, stopwatch.Elapsed.TotalMilliseconds);
     }
 
     private static void ValidateRoute(RDWSnapshot snapshot, IReadOnlyList<IReadOnlyList<Vector2>> segments)
@@ -115,6 +117,7 @@ public static class RDWRouteEvaluator
         var segmentResetCounts = new int[segments.Count];
         var result = new RDWRouteEvaluation
         {
+            MotionModel = snapshot.MotionModel,
             ResetSteps = resetSteps.AsReadOnly(),
             ArrivalSteps = arrivalSteps.AsReadOnly(),
             SegmentResetCounts = Array.AsReadOnly(segmentResetCounts),
@@ -143,7 +146,7 @@ public static class RDWRouteEvaluator
             }
             if (state.SamePositionTime > RedirectionManager.MaxSamePosTime)
             {
-                result.Failure = "Simulation exceeded the AutoPilot stationary timeout.";
+                result.Failure = "Simulation exceeded the waypoint follower stationary timeout.";
                 return result;
             }
 

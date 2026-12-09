@@ -7,12 +7,12 @@ using UnityEngine;
 
 public enum TourExperimentMode
 {
-    Fixed,
-    LegacyAdaptive,
-    ExpectedResets,
-    RiskSensitive,
-    Full,
-    KeyboardGuidance
+    Fixed = 0,
+    LegacyAdaptive = 1,
+    ExpectedResets = 2,
+    RiskSensitive = 3,
+    Full = 4,
+    DualModel = 5
 }
 
 [Serializable]
@@ -91,7 +91,7 @@ public static class RDWRouteOptimizer
             decision.Candidates.Add(candidate);
             if (!result.Feasible)
             {
-                candidate.Failure = candidate.Failure ?? "The trajectory did not pass the shadow safety checks.";
+                candidate.Failure = candidate.Failure ?? "The trajectory did not pass the scenario safety checks.";
                 continue;
             }
 

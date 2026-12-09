@@ -1,55 +1,47 @@
 # OpenRDW 博物馆导览
 
-在 Unity 2022.3 打开 `Assets/OpenRDW/Scenes/MuseumTour.unity`，进入 Play Mode，在 Game 视图的 **Museum tour** 面板设置参观需求和时限，点击 **Start tour**。关闭 **Use LLM service** 即可运行内置固定计划。
+在 Unity 2022.3 打开 `Assets/OpenRDW/Scenes/MuseumTour.unity`。在 `GlobalConfiguration` Inspector 设置 **Movement Controller**，在 `TourCoordinator` Inspector 设置 **Decision Mode**。进入 Play Mode 后，在 **Museum tour** 面板设置参观需求和时限，点击 **Start tour**。
 
-## 移动模式
+## 移动模式与对照策略
 
-在进入 Play Mode 或启动构建前，选择 `GlobalConfiguration.movementController`。MuseumTour 场景默认使用 **Keyboard**、实时计时及 **K Physical Guidance**。点击 **Start tour** 后使用 WASD 平移、方向键转动，按路点到达展项。Keyboard 也支持 A Fixed。关闭 **Use LLM service** 时，K 使用本地确定性选择。**AutoPilot** 以固定步长运行并支持 A–E 导览模式。**HMD** 保留 SteamVR `[CameraRig]` 和 A Fixed 的既有入口，设备适配与实际头显验收留待后续阶段。键盘和头显的路点到站半径初值为导览组件 Inspector 中的 `Manual Waypoint Arrival Radius`（0.30 m）。
+- **Keyboard** 使用 WASD 和方向键。MuseumTour 默认使用 Keyboard、Unity 实时钟和 **Dual Model**。
+- **AutoPilot** 使用固定步长。切换到 AutoPilot 时，在 `GlobalConfiguration` 启用 **Use Simulation Time**。
+- **HMD** 使用既有 SteamVR 入口。当前自动验收使用模拟位姿，真实头显、人工行走和人体行为校准留待设备接入阶段。
 
-## 连接模型服务
+三个移动模式共用 A Fixed、B Legacy、C Expected、D CVaR、E Full 和 Dual Model。A 固定访问顺序，B 沿用三速度探查，C 按期望 Reset 排序，D 引入 CVaR，E 增加语义重规划、Reset 后风险刷新和有界采样自适应。A–E 运行期间 Model 2 关闭。旧 `experimentMode` 序列化值 0–4 保持 A–E 映射，旧 Keyboard Guidance 的值 5 迁移为 Dual Model。
 
-在项目根目录的 PowerShell 7 中运行以下命令。后端会在配置的基地址后追加 `/chat/completions`，并请求 JSON 格式的导览计划。
+## 双模型与风险预测
+
+Model 1 使用访客意图、时限和展品语义生成主题、访问义务和建议顺序。运行中可通过 **Queue intent update** 提交新需求，语义更新在 POI 决策点应用。Unity 从 `TourMap` 枚举覆盖剩余 POI 的顺序，并用共用评估器计算期望 Reset、Reset 场景比例、CVaR、最小物理净空和情景最大预计时长。
+
+Model 2 从 Unity 提供的可行完整访问顺序中返回一个候选 ID。Unity 在提交下一段前复核会话、决策和状态版本，以及连通性、已访与待访 POI、必访覆盖、剩余预算、Reset 和到达状态。服务关闭、超时或拒绝时，若仍有合法候选，则使用按风险和净空排序的本地候选。找不到合法路线时结束试次。
+
+- `autopilot.shadow.v1` 复用固定步长的 ThomasAPF / TwoOneTurn 影子模拟。
+- `keyboard.waypoint.v1` 用 Keyboard 配置的速度和转速、手动路点到达半径模拟沿路点前进。
+- `hmd.waypoint.v1` 用模拟或设备取得的头部位姿，以及 Inspector 的 **Hmd Scenario Walking Speed** 和 **Hmd Scenario Turn Speed** 建立路点跟随情景，默认 1.2 m/s 和 90°/s。
+
+速度乘数范围在 **Prediction Settings** 配置，默认 0.9–1.1。Keyboard 和 HMD 的 Reset 比例、CVaR 和净空均为路点跟随情景估计。人体行为概率需要独立人体数据校准。E 和 Dual Model 在分段预测误差连续达到阈值时有界增加后续采样量，按新的采样量评估后续路线。
+
+## 模型服务
+
+在后端环境分别配置 `MODEL1_BASE_URL`、`MODEL1_MODEL`、`MODEL1_API_KEY` 和 `MODEL2_BASE_URL`、`MODEL2_MODEL`、`MODEL2_API_KEY`。可分别设置 `MODEL1_TIMEOUT_SECONDS` 和 `MODEL2_TIMEOUT_SECONDS`。模型服务地址为兼容 `/chat/completions` 的 API 基地址。单独配置 Model 1 可运行 A–E。兼容完整的 `MLLM_*` 或 `OPENAI_*` 旧配置组。凭证由 Python 后端读取。
 
 ```powershell
-$env:MLLM_BASE_URL = 'https://api.deepseek.com'
-$env:MLLM_MODEL = 'deepseek-v4-flash'
-$env:MLLM_API_KEY = Read-Host 'DeepSeek API key' -MaskInput
-$env:MLLM_TIMEOUT_SECONDS = '60'
-python .\tools\TourPlanner\server.py
+python -B tools/TourPlanner/server.py --port 8765
 ```
 
-服务使用 Python 标准库，监听 `http://127.0.0.1:8765/tour/plan`。服务启动后，在 Unity 勾选 **Use LLM service**。Unity 把通过校验的计划交给导览系统。默认请求遇到超时、服务错误或无效模型计划时使用内置计划，日志会记录计划来源。
+在 Unity 中勾选 **Use LLM service**，使用默认计划地址 `http://127.0.0.1:8765/tour/plan`。关闭此选项时，双模型使用本地语义计划和可行路线回退。E 的动态语义更新仍可在 POI 决策点调用语义后端。
 
-`TourCoordinator` 默认等待 65 秒，给后端的 60 秒超时留出传输时间。需要延长后端超时时，在 Inspector 同步调整 **Planner Timeout Seconds**。旧的 `OPENAI_BASE_URL`、`OPENAI_MODEL`、`OPENAI_API_KEY` 配置也可使用。设置 `MLLM_*` 的地址、模型或密钥时，后端从同一组读取这三项。
+- `POST /tour/plan` 和 `POST /tour/replan` 由 Model 1 处理，返回 `theme`、`selectedOptionalPoiIds` 和 `visitOrder`。双模型语义更新附带 `context`。后端校验模型回传的会话、决策和状态版本后返回计划。
+- `POST /tour/guidance` 由 Model 2 处理。Unity 发送 `tour-guidance.v2`，包含 `semanticPlan`、带坐标系和模型标识的 `state`，以及包含完整 `visitOrder`、`affordance` 和 `prediction` 的 `candidates`。模型只提交选择及原请求版本。服务校验后附加 `modelSource`。端点也接受旧版 `keyboard-guidance.v1`。
 
-## 动态重规划协议
-
-`POST /tour/replan` 接收起始任务 `task`、决策起点 `currentPoiId`、已访和剩余必访 POI、当前主题和待访顺序、剩余时间、候选路线风险及可选的最新访客需求。`visitedPoiIds` 包含决策起点，`currentVisitOrder` 和候选顺序只包含尚未访问的 POI。`resetProbability` 表示配置采样场景中发生 Reset 的比例。
-
-接口返回 `theme`、`selectedOptionalPoiIds` 和从决策起点开始的剩余 `visitOrder`。服务端按 [响应 Schema](tour-replan.schema.json) 校验结构，并检查连通性、剩余时限、必访覆盖和显式请求的 POI。Unity 应用阶段会重新检查当前状态并进行路线风险评估。使用不同代理路径时，重规划路径应为计划路径里的 `plan` 改为 `replan`。
-
-## Keyboard Guidance 协议
-
-`POST /tour/guidance` 接收 `keyboard-guidance.v1` 请求，携带 session、decision 和 state 版本、语义任务、当前 POI、TourMap 的有向连接、带坐标系标注的运行状态，以及 Unity 已生成的可达候选行动。请求结构见[请求 Schema](tour-guidance.request.schema.json)。每个候选顺序必须是剩余 POI 的唯一排列，并从该候选的 `nextPoiId` 开始。服务会从当前 POI 验证整条候选顺序的有向连通性，并校验剩余必访覆盖、唯一候选映射、可达标记和有限数值，再把请求交给模型服务。Reset 刚结束的状态通过 `resetJustEnded` 明确传递。
-
-服务只接受带有相同 schema、session、decision 和 state 版本的响应，并要求 `selectedCandidateId` 对应请求中的候选。响应结构见[响应 Schema](tour-guidance.response.schema.json)，`modelSource` 为不含凭证的 provider 主机名和模型标识，最长 64 个字符。Unity 仍须在应用选择前按当前状态重新校验候选和路线。Keyboard Guidance 不使用 AutoPilot 的候选风险预测字段。
-
-以下命令在本机启动模拟模型服务，执行三个 HTTP 接口的集成测试。测试无需模型密钥。
+## 复现与日志
 
 ```powershell
 python -B -m unittest discover -s tools/TourPlanner -p test_server.py -v
-```
-
-可在 Unity 联调时启动本地确定性模拟模型服务，不需要配置 API 凭证。
-
-```powershell
 python -B tools/TourPlanner/mock_experiment_provider.py --port 8765
 ```
 
-有效的 Keyboard Guidance 请求会选择 Unity 提供的第一个候选。将请求中的 `task.intent` 分别设置为 `GuidanceInvalidCandidate`、`GuidanceStaleResponse`、`GuidanceTimeout` 或 `GuidanceProviderFailure` 可触发非法候选、过期状态版本、模型超时和模型 HTTP 503，供 Unity 回退路径验收。
+在独立 Unity batch Editor 中用 `-executeMethod MuseumTourExperimentChecks.Run` 运行 AutoPilot A–E 和 Dual Model。用 `-executeMethod MuseumTourKeyboardChecks.Run -openrdwKeyboardModes ABCDEF` 运行相同的 Keyboard 矩阵，用 `-executeMethod MuseumTourExperimentChecks.RunOriginal` 验证原场景。Play Mode 测试入口控制 Editor 退出，命令不添加 `-quit`。Edit Mode 检查入口包括 `MuseumTourPredictionChecks.Run`、`MuseumTourGuidanceChecks.Run` 和 `MuseumTourTelemetryChecks.Run`。
 
-## 比较路线
-
-1. 选择 AutoPilot 并启用固定步计时，关闭 **Use LLM service**，保持同一参观需求、时限和场地配置。逐个运行 **A Fixed**、**B Legacy**、**C Expected**、**D CVaR** 和 **E Full**。每次先退出再重新进入 Play Mode。E 在需要语义修改时才请求服务，包括运行中点击 **Queue intent update**。K 组使用独立的 Keyboard 运行条件。
-2. 在 `Experiment Results/<时间戳>/` 查看 `Tour-*.jsonl`。用 `sessionId`、`decisionId` 和 `segmentId` 对照候选路线、提交、Reset、POI 到达和试次终态。
-3. 将选定试次的日志放入单独目录，运行 `python -B tools/TourPlanner/summarize_experiments.py "<实验目录>"`。评分 CSV 可传给 `--ratings`，表头为 `sessionId,semanticCoherence`，分数为 1 至 5。单位、指标口径和人工验收步骤见[验收报告](../../docs/development/OPENRDW_EXTENSION_ACCEPTANCE_REPORT.md)。
+`Experiment Results/<时间戳>/Tour-*.jsonl` 中的 `sessionId`、`decisionId`、`segmentId`、`guidanceRequestId` 和 `stateVersion` 可用于对照候选预测、模型选择、路线提交和分段反馈。运行 `python -B tools/TourPlanner/summarize_experiments.py "<实验目录>"` 汇总试次。评分 CSV 可传给 `--ratings`，表头为 `sessionId,semanticCoherence`，分数为 1 至 5。
