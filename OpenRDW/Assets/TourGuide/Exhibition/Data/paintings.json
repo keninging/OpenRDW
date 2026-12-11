@@ -1,0 +1,61 @@
+{
+  "paintings": [
+    {
+      "id": "229481",
+      "title": "书画合卷",
+      "dynasty": "明代",
+      "gallery": "展厅A · 历史文物",
+      "wallSlot": "L14.7"
+    },
+    {
+      "id": "370850",
+      "title": "双幅墨迹",
+      "dynasty": "年代待核",
+      "gallery": "展厅A · 历史文物",
+      "wallSlot": "L24.7"
+    },
+    {
+      "id": "370695",
+      "title": "虎啸山林图",
+      "dynasty": "清代",
+      "gallery": "展厅B · 仪式文化",
+      "wallSlot": "R14.7"
+    },
+    {
+      "id": "370716",
+      "title": "竹石花鸟图",
+      "dynasty": "宋代",
+      "gallery": "展厅B · 仪式文化",
+      "wallSlot": "R24.7"
+    },
+    {
+      "id": "230679",
+      "title": "山水图",
+      "dynasty": "明代",
+      "gallery": "展厅C · 自然与象征",
+      "wallSlot": "L4.7"
+    },
+    {
+      "id": "370710",
+      "title": "芦雁图",
+      "dynasty": "清代",
+      "gallery": "展厅C · 自然与象征",
+      "wallSlot": "L9.7"
+    },
+    {
+      "id": "370742",
+      "title": "人物山水图",
+      "dynasty": "明代",
+      "gallery": "展厅D · 艺术与人物",
+      "wallSlot": "R4.7"
+    },
+    {
+      "id": "259308",
+      "title": "出行图",
+      "dynasty": "年代待核",
+      "gallery": "展厅D · 艺术与人物",
+      "wallSlot": "R9.7"
+    }
+  ]
+}
+
