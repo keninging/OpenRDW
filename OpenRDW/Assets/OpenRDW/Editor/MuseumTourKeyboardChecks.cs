@@ -15,9 +15,9 @@ public static class MuseumTourKeyboardChecks
     private const string DeadlineKey = "OpenRDW.KeyboardChecks.Deadline";
     private const string ModesKey = "OpenRDW.KeyboardChecks.Modes";
     private const string IndexKey = "OpenRDW.KeyboardChecks.Index";
+    private const string EditorArguments = "OpenRDW.KeyboardChecks.Editor.";
     private static TourExperimentMode Mode =>
         (TourExperimentMode)(SessionState.GetString(ModesKey, "F")[SessionState.GetInt(IndexKey, 0)] - 'A');
-    private static readonly string[] RequiredPois = { "AI_01", "ROBOT_01", "SPACE_01" };
     private enum Stage { Idle, Entering, Running, Leaving }
 
     private static GlobalConfiguration configuration;
@@ -34,11 +34,28 @@ public static class MuseumTourKeyboardChecks
     private static int previousCaptureFramerate;
     private static string expectation;
     private static string lastLogPath;
+    private static readonly System.Reflection.FieldInfo PlannerStatus = typeof(TourCoordinator).GetField("status",
+        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+    private static readonly System.Reflection.FieldInfo PendingPlan = typeof(TourCoordinator).GetField("requestCancellation",
+        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
 
     static MuseumTourKeyboardChecks()
     {
-        if (Application.isBatchMode && SessionState.GetInt(StageKey, 0) != (int)Stage.Idle)
+        if (SessionState.GetInt(StageKey, 0) != (int)Stage.Idle)
             EditorApplication.update += Update;
+    }
+
+    public static void RunInEditor(string modes, string endpoint, string intent, string firstPoi, int budget)
+    {
+        Require(!EditorApplication.isPlayingOrWillChangePlaymode &&
+            SessionState.GetInt(StageKey, 0) == (int)Stage.Idle, "Finish the active Play Mode check first.");
+        Require(EditorSceneManager.GetActiveScene().path == MuseumPath, "Open MuseumTour before running the check.");
+        SessionState.SetString(EditorArguments + "-openrdwKeyboardEndpoint", endpoint);
+        SessionState.SetString(EditorArguments + "-openrdwKeyboardIntent", intent);
+        SessionState.SetString(EditorArguments + "-openrdwKeyboardFirstPoi", firstPoi);
+        SessionState.SetString(EditorArguments + "-openrdwKeyboardBudget", budget.ToString());
+        SessionState.SetString(EditorArguments + "-openrdwKeyboardFast", "true");
+        StartChecks(modes);
     }
 
     // Run in a disposable editor with -batchmode -executeMethod MuseumTourKeyboardChecks.Run (without -quit).
@@ -50,14 +67,7 @@ public static class MuseumTourKeyboardChecks
 
         try
         {
-            string modes = Argument("-openrdwKeyboardModes") ?? "F";
-            Require(modes.All(mode => mode >= 'A' && mode <= 'F') && modes.Distinct().Count() == modes.Length,
-                "Use distinct mode letters A through F.");
-            SessionState.SetString(ModesKey, modes);
-            SessionState.SetInt(IndexKey, 0);
-            Directory.SetCurrentDirectory(Path.GetDirectoryName(Application.dataPath));
-            EditorApplication.update += Update;
-            StartMode();
+            StartChecks(Argument("-openrdwKeyboardModes") ?? "F");
         }
         catch (Exception error)
         {
@@ -65,9 +75,21 @@ public static class MuseumTourKeyboardChecks
         }
     }
 
+    private static void StartChecks(string modes)
+    {
+        Require(!string.IsNullOrEmpty(modes) && modes.All(mode => mode >= 'A' && mode <= 'F') &&
+            modes.Distinct().Count() == modes.Length, "Use distinct mode letters A through F.");
+        SessionState.SetString(ModesKey, modes);
+        SessionState.SetInt(IndexKey, 0);
+        Directory.SetCurrentDirectory(Path.GetDirectoryName(Application.dataPath));
+        StartMode();
+        EditorApplication.update += Update;
+    }
+
     private static void StartMode()
     {
-        EditorSceneManager.OpenScene(MuseumPath, OpenSceneMode.Single);
+        if (Application.isBatchMode)
+            EditorSceneManager.OpenScene(MuseumPath, OpenSceneMode.Single);
         var authored = UnityEngine.Object.FindObjectOfType<GlobalConfiguration>();
         Require(authored != null && authored.movementController == GlobalConfiguration.MovementController.Keyboard &&
             !authored.useSimulationTime && authored.avatarNum == 1 && !authored.networkingMode && !authored.runInBackstage,
@@ -83,7 +105,8 @@ public static class MuseumTourKeyboardChecks
         try
         {
             Require(EditorApplication.timeSinceStartup < SessionState.GetFloat(DeadlineKey, 0),
-                "Keyboard Play Mode timed out. Session log: " + lastLogPath);
+                "Keyboard Play Mode timed out. Status: " + (coordinator == null ? "" : PlannerStatus.GetValue(coordinator)) +
+                ". Session log: " + lastLogPath);
             switch ((Stage)SessionState.GetInt(StageKey, 0))
             {
                 case Stage.Entering when EditorApplication.isPlaying:
@@ -117,6 +140,8 @@ public static class MuseumTourKeyboardChecks
         Require(configuration != null && coordinator != null &&
             configuration.movementController == GlobalConfiguration.MovementController.Keyboard,
             "Play Mode did not load the authored Keyboard components.");
+        // OpenVR can log a missing headset on Play Mode entry even for the keyboard fixture.
+        EditorApplication.isPaused = false;
 
         string endpoint = Argument("-openrdwKeyboardEndpoint") ?? Argument("-openrdwPlanEndpoint");
         string intent = Argument("-openrdwKeyboardIntent") ?? TourCoordinator.DefaultIntent;
@@ -207,7 +232,11 @@ public static class MuseumTourKeyboardChecks
             .Where(path => !previousLogs.Contains(path)).ToArray();
         Require(logs.Length <= 1, "More than one new Keyboard tour session was recorded.");
         if (logs.Length == 0)
+        {
+            Require(configuration.experimentInProgress || coordinator.IsReadyToStart || PendingPlan.GetValue(coordinator) != null,
+                "The tour failed to start: " + PlannerStatus.GetValue(coordinator));
             return;
+        }
         lastLogPath = logs[0];
         TourSessionLog.Entry[] events = File.ReadAllLines(lastLogPath)
             .Select(line => JsonUtility.FromJson<TourSessionLog.Entry>(line)).ToArray();
@@ -231,8 +260,12 @@ public static class MuseumTourKeyboardChecks
             events.All(entry => entry.sessionId == plan.sessionId), "Keyboard session or event boundary differs.");
         Require(end.endState == 0 && end.tourCompleted && !end.overBudget,
             "Keyboard tour failed: " + end.status);
-        Require(end.requiredVisited == end.requiredCount && RequiredPois.All(poi => end.order.Contains(poi)) &&
+        Require(end.requiredVisited == end.requiredCount && end.requiredPoiIds.All(poi => end.order.Contains(poi)) &&
             end.order.Distinct().Count() == end.order.Length, "Required POI coverage or visit uniqueness failed.");
+        var firstPoi = Argument("-openrdwKeyboardFirstPoi");
+        if (firstPoi != null)
+            Require(plan.planSource == "http" && end.order[0] == firstPoi,
+                "The requested initial model exhibit was not the actual first stop.");
         Require(observedMovement && forwardSteps > 0 && turnSteps > 0,
             "The authored keyboard-controlled avatar did not move and turn through the synthetic key input.");
         if (Mode >= TourExperimentMode.ExpectedResets)
@@ -276,7 +309,8 @@ public static class MuseumTourKeyboardChecks
                         entry.waypoints.Length > 0 && (Mode != TourExperimentMode.DualModel ||
                             requests.Any(request => request.decisionId == entry.decisionId &&
                                 request.stateVersion == entry.stateVersion && request.guidanceRequestId == entry.guidanceRequestId &&
-                                request.guidanceCandidates.Any(candidate => candidate.id == entry.selectedCandidateId))),
+                                request.guidanceCandidates.Any(candidate => candidate.id == entry.selectedCandidateId &&
+                                    candidate.nextPoiId == entry.poi))),
                         "A Keyboard segment committed outside a current legal Guidance decision.");
                     activeSegment = entry;
                     break;
@@ -317,6 +351,12 @@ public static class MuseumTourKeyboardChecks
 
     private static string Argument(string flag)
     {
+        if (!Application.isBatchMode)
+        {
+            var value = SessionState.GetString(EditorArguments + flag, "");
+            return string.IsNullOrEmpty(value) ? null : value;
+        }
+
         string[] args = Environment.GetCommandLineArgs();
         int index = Array.IndexOf(args, flag);
         if (index < 0)
@@ -325,7 +365,8 @@ public static class MuseumTourKeyboardChecks
         return args[index + 1];
     }
 
-    private static bool HasArgument(string flag) => Array.IndexOf(Environment.GetCommandLineArgs(), flag) >= 0;
+    private static bool HasArgument(string flag) => !Application.isBatchMode
+        ? Argument(flag) != null : Array.IndexOf(Environment.GetCommandLineArgs(), flag) >= 0;
 
     private static void Require(bool condition, string message)
     {
@@ -344,6 +385,12 @@ public static class MuseumTourKeyboardChecks
         KeyboardController.TestInput = null;
         SessionState.SetInt(StageKey, (int)Stage.Idle);
         EditorApplication.update -= Update;
-        EditorApplication.Exit(code);
+        if (Application.isBatchMode)
+            EditorApplication.Exit(code);
+        else if (EditorApplication.isPlaying)
+        {
+            Time.captureFramerate = previousCaptureFramerate;
+            EditorApplication.ExitPlaymode();
+        }
     }
 }

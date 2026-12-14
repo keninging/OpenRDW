@@ -237,6 +237,65 @@ class TourPlannerIntegrationTests(unittest.TestCase):
         self.assertEqual(payload["messages"][0]["content"], server.REPLAN_SYSTEM_PROMPT)
         self.assertEqual(json.loads(payload["messages"][1]["content"]), request)
 
+    def test_museum_dynamic_first_allows_optional_or_required_exhibit(self):
+        request = self.museum_request()
+        for first, order, optional in (
+            ("227114", ("227114", "227495", "227492"), ("227114",)),
+            ("227492", ("227492", "227495"), ()),
+        ):
+            with self.subTest(first=first):
+                plan = model_plan(*order, optional=optional)
+                self.provider.reply = (200, json.dumps(plan), 0)
+                self.assertEqual(self.post("/tour/plan", request), (200, plan))
+
+    def test_museum_rejects_invalid_initial_plans(self):
+        request = self.museum_request()
+        for plan in (
+            model_plan("UNKNOWN", "227495", "227492", optional=("UNKNOWN",)),
+            model_plan("227495", "227492", "227495"),
+            model_plan("227495"),
+            model_plan("227114", "227495", "227492"),
+            model_plan("227492", "227114", "227495", optional=("227114",)),
+        ):
+            with self.subTest(plan=plan):
+                self.provider.reply = (200, json.dumps(plan), 0)
+                self.assertEqual(self.post("/tour/plan", request)[0], 502)
+        good_plan = model_plan("227114", "227495", "227492", optional=("227114",))
+        self.provider.reply = (200, json.dumps(good_plan), 0)
+        self.assertEqual(self.post("/tour/plan", {**request, "timeBudgetSeconds": 11})[0], 502)
+        self.assertEqual(self.post("/tour/plan", {**request, "timeBudgetSeconds": 12}), (200, good_plan))
+        self.provider.reply = (503, "", 0)
+        self.assertEqual(self.post("/tour/plan", request)[0], 502)
+
+    def test_museum_replan_reuses_dynamic_first_task(self):
+        task = self.museum_request()
+        request = {
+            "task": task, "currentPoiId": "227114", "visitedPoiIds": ["227114"],
+            "currentTheme": "唐代器物", "currentVisitOrder": ["227495", "227492"],
+            "remainingRequiredPoiIds": ["227495", "227492"], "remainingTimeSeconds": 10,
+        }
+        plan = model_plan("227495", "227492")
+        self.provider.reply = (200, json.dumps(plan), 0)
+        self.assertEqual(self.post("/tour/replan", request), (200, plan))
+
+    @staticmethod
+    def museum_request():
+        ids = ("227114", "227495", "227492")
+        return {
+            "intent": "想先看单柄陶壶", "timeBudgetSeconds": 120, "firstPoiId": "",
+            "requiredPoiIds": ["227495", "227492"],
+            "pois": [
+                {"id": ids[0], "connectedPoiIds": [ids[1]]},
+                {"id": ids[1], "connectedPoiIds": [ids[2]]},
+                {"id": ids[2], "connectedPoiIds": [ids[1]]},
+            ],
+            "routes": [{"from": origin, "to": target, "estimatedSeconds": 4}
+                       for origin, target in (
+                           ("START", ids[0]), ("START", ids[2]), (ids[0], ids[1]),
+                           (ids[1], ids[2]), (ids[2], ids[1]),
+                       )],
+        }
+
     def test_guidance_endpoint_returns_correlated_selection_and_model_source(self):
         request = guidance_request()
         selected = model_guidance(request)

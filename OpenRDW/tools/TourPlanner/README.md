@@ -4,11 +4,17 @@
 
 ## 移动模式与对照策略
 
-- **Keyboard** 使用 WASD 和方向键。MuseumTour 默认使用 Keyboard、Unity 实时钟和 **Dual Model**。
+- **Keyboard** 使用 WASD 和方向键。MuseumTour 默认使用 Keyboard、Unity 实时钟和 **A Fixed**，并勾选 **Use LLM service**。
 - **AutoPilot** 使用固定步长。切换到 AutoPilot 时，在 `GlobalConfiguration` 启用 **Use Simulation Time**。
 - **HMD** 使用既有 SteamVR 入口。当前自动验收使用模拟位姿，真实头显、人工行走和人体行为校准留待设备接入阶段。
 
 三个移动模式共用 A Fixed、B Legacy、C Expected、D CVaR、E Full 和 Dual Model。A 固定访问顺序，B 沿用三速度探查，C 按期望 Reset 排序，D 引入 CVaR，E 增加语义重规划、Reset 后风险刷新和有界采样自适应。A–E 运行期间 Model 2 关闭。旧 `experimentMode` 序列化值 0–4 保持 A–E 映射，旧 Keyboard Guidance 的值 5 迁移为 Dual Model。
+
+## C、D 厅样板路网
+
+`Tour Anchors/Road Nodes` 包含通道、展厅门口和转角节点，展品继续引用原观察点。当前候选是单柄陶壶 `227114`、唐代陶盘 `227495` 和唐三彩骆驼 `227492`。陶盘和骆驼设为必访，方便在两种首站下复验跨厅流程。陶壶可作为首站，选中时由模型在 `selectedOptionalPoiIds` 中返回。其余观察点在 `TourMap` 中标记为 Deferred。
+
+地图加载后用 Dijkstra 计算虚拟 XZ 平面上的最短折线，并缓存入口到展品及展品间的有向路线。模型 1 的连通性和预计步行时间、绿色引导路点、RDW 预测共用该缓存。空 `firstPoiId` 允许模型按意图选择入口可达的首站，固定首站实验沿用已配置的 ID。模型请求受 32 KiB UTF-8 大小限制。当前三件展品的实际 Unity 请求约 1.5 KiB。用现有 24 件展品的目录数据、576 条有向路线和占位耗时序列化得到 41,384 字节，开放前需缩减请求体并用全馆实际路网复测。
 
 ## 双模型与风险预测
 
@@ -42,6 +48,8 @@ python -B -m unittest discover -s tools/TourPlanner -p test_server.py -v
 python -B tools/TourPlanner/mock_experiment_provider.py --port 8765
 ```
 
-在独立 Unity batch Editor 中用 `-executeMethod MuseumTourExperimentChecks.Run` 运行 AutoPilot A–E 和 Dual Model。用 `-executeMethod MuseumTourKeyboardChecks.Run -openrdwKeyboardModes ABCDEF` 运行相同的 Keyboard 矩阵，用 `-executeMethod MuseumTourExperimentChecks.RunOriginal` 验证原场景。Play Mode 测试入口控制 Editor 退出，命令不添加 `-quit`。Edit Mode 检查入口包括 `MuseumTourPredictionChecks.Run`、`MuseumTourGuidanceChecks.Run` 和 `MuseumTourTelemetryChecks.Run`。
+启动模拟后端后，可用「请先看单柄陶壶」和「请先看唐三彩骆驼」复验不同首站，键盘验收使用 180 秒预算。真实验收使用已配置 Model 1 的 `server.py`。如需验证 Model 2 选择与路线提交的对应关系，切换至 **Dual Model** 并核对日志中相同决策的 `selectedCandidateId`、`poi` 和 `waypoints`。
+
+在独立 Unity batch Editor 中用 `-executeMethod MuseumTourExperimentChecks.Run` 运行 AutoPilot A–E 和 Dual Model。复现历史科技展品实验时，通过 `-openrdwExperimentScene` 传入对应的旧场景路径。用 `-executeMethod MuseumTourKeyboardChecks.Run -openrdwKeyboardModes ABCDEF` 运行相同的 Keyboard 矩阵，用 `-executeMethod MuseumTourExperimentChecks.RunOriginal` 验证原场景。Keyboard 检查可用 `-openrdwKeyboardEndpoint`、`-openrdwKeyboardIntent` 和 `-openrdwKeyboardFirstPoi` 断言模型响应和预期首站。Play Mode 测试入口控制 Editor 退出，命令不添加 `-quit`。Edit Mode 检查入口包括 `MuseumTourPredictionChecks.Run`、`MuseumTourGuidanceChecks.Run` 和 `MuseumTourTelemetryChecks.Run`。
 
 `Experiment Results/<时间戳>/Tour-*.jsonl` 中的 `sessionId`、`decisionId`、`segmentId`、`guidanceRequestId` 和 `stateVersion` 可用于对照候选预测、模型选择、路线提交和分段反馈。运行 `python -B tools/TourPlanner/summarize_experiments.py "<实验目录>"` 汇总试次。评分 CSV 可传给 `--ratings`，表头为 `sessionId,semanticCoherence`，分数为 1 至 5。

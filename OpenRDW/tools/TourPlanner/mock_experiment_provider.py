@@ -12,6 +12,7 @@ import server
 
 HISTORY = "HISTORY_01"
 INITIAL_ORDER = ("AI_01", "ROBOT_01", "SPACE_01", HISTORY)
+MUSEUM_POIS = {"227114", "227495", "227492"}
 
 
 class MockModel(BaseHTTPRequestHandler):
@@ -31,7 +32,7 @@ class MockModel(BaseHTTPRequestHandler):
         else:
             order, optional = self.model_plan(request)
             plan = {
-                "theme": "Computing, robotics and space",
+                "theme": "唐代器物导览" if set(order) & MUSEUM_POIS else "Computing, robotics and space",
                 "selectedOptionalPoiIds": optional,
                 "visitOrder": order,
             }
@@ -51,15 +52,32 @@ class MockModel(BaseHTTPRequestHandler):
     @staticmethod
     def model_plan(request):
         if "visitedPoiIds" not in request:
+            if request["firstPoiId"] == "":
+                required = request["requiredPoiIds"]
+                intent = request["intent"]
+                first = next((poi["id"] for poi in request["pois"]
+                              if poi["name"] in intent or poi["id"] in intent), None)
+                durations = {(route["from"], route["to"]): route["estimatedSeconds"] for route in request["routes"]}
+                if first is None:
+                    first = min(required or [target for origin, target in durations if origin == "START"],
+                                key=lambda poi: (durations.get(("START", poi), float("inf")), poi))
+                order = [first]
+                remaining = set(required) - {first}
+                while remaining:
+                    target = min(remaining, key=lambda poi: (durations.get((order[-1], poi), float("inf")), poi))
+                    order.append(target)
+                    remaining.remove(target)
+                return order, [poi for poi in order if poi not in required]
             return list(INITIAL_ORDER), [HISTORY]
 
         visited = set(request["visitedPoiIds"])
         intent = request.get("userIntent") or ""
         optional = list(request.get("userRequestedPoiIds") or [])
-        if (intent in {"AddHistoryPlease", "StaleHistoryRequest"} or HISTORY in request["currentVisitOrder"]) and (
-            HISTORY not in visited and HISTORY not in optional
+        optional_id = "227114" if not request["task"]["firstPoiId"] else HISTORY
+        if (intent in {"AddHistoryPlease", "StaleHistoryRequest"} or optional_id in request["currentVisitOrder"]) and (
+            optional_id not in visited and optional_id not in optional
         ):
-            optional.append(HISTORY)
+            optional.append(optional_id)
 
         order = request["remainingRequiredPoiIds"] + optional
         if intent == "InvalidHistoryPlease":

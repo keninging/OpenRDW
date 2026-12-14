@@ -18,6 +18,7 @@ public static class MuseumTourGuidanceChecks
             CheckCoordinateFrames(root.transform);
             CheckAffordanceBounds();
             CheckCandidateAndResponseValidation(root.transform);
+            CheckRoadNetwork(root.transform);
             CheckExecutionGuardsAndResetOrdering();
             Debug.Log("KEYBOARD_GUIDANCE_CHECKS_PASS coordinates, clearance, candidates, versions, commit guards and reset ordering.");
         }
@@ -203,6 +204,54 @@ public static class MuseumTourGuidanceChecks
         Require(resetStarted < resetEnded && resetEnded < nextWaypoint &&
                 resetStarted != resetEnded && resetEnded != nextWaypoint,
             "Reset start, Reset end and following waypoint events must retain their runtime order.");
+    }
+
+    private static void CheckRoadNetwork(Transform parent)
+    {
+        TourMap map = CreateMap(parent);
+        var data = new SerializedObject(map);
+        var junction = CreateAnchor(parent, "Junction", new Vector3(0, 0, 1));
+        var corner = CreateAnchor(parent, "Corner", new Vector3(-1, 0, 1.5f));
+        var roads = data.FindProperty("roadNodes");
+        roads.arraySize = 1;
+        var road = roads.GetArrayElementAtIndex(0);
+        road.FindPropertyRelative("id").stringValue = "Junction";
+        road.FindPropertyRelative("anchor").objectReferenceValue = junction;
+        var links = data.FindProperty("connections");
+        SetConnection(links.GetArrayElementAtIndex(0), "START", "Junction", false);
+        var gallery = links.GetArrayElementAtIndex(1);
+        SetConnection(gallery, "Junction", "A", true);
+        var corners = gallery.FindPropertyRelative("corners");
+        corners.arraySize = 1;
+        corners.GetArrayElementAtIndex(0).objectReferenceValue = corner;
+        SetConnection(links.GetArrayElementAtIndex(2), "Junction", "B", false);
+        SetConnection(links.GetArrayElementAtIndex(3), "B", "C", true);
+        data.ApplyModifiedPropertiesWithoutUndo();
+
+        Require(map.TryLoad(out string error), "Shared road fixture failed: " + error);
+        Require(map.TryGetRoute("START", "A", out var approach) && approach.SequenceEqual(
+            new[] { new Vector2(0, 1), new Vector2(-1, 1.5f), new Vector2(0, 2) }),
+            "The entrance route must follow the graph through its junction and corner.");
+        Require(map.TryGetRoute("A", "B", out var outbound) && outbound.SequenceEqual(
+            new[] { new Vector2(-1, 1.5f), new Vector2(0, 1), new Vector2(2, 2) }),
+            "A reversed connection must visit its corner before its original source.");
+        Require(!map.TryGetRoute("B", "A", out _), "A one-way connection must remain directional.");
+
+        var request = map.CreateRequest("Visit A and B.", 30, 1);
+        var fixedPlan = TourPlanning.CreateDeterministicFallback(map, request, 1);
+        Require(fixedPlan != null && fixedPlan.visitOrder.SequenceEqual(new[] { "A", "B" }) &&
+            TourPlanning.TryValidate(map, request, fixedPlan, 1, out _), "The fixed first exhibit must still work.");
+        Require(request.routes.Any(route => route.from == "START" && route.to == "C"),
+            "The request must include indirect entrance reachability.");
+
+        corner.position = junction.position;
+        Require(!map.TryLoad(out error) && error.Contains("Junction") && error.Contains("zero-length"),
+            "A zero-length leg must identify its connection.");
+        corner.position = new Vector3(-1, 0, 1.5f);
+        SetConnection(links.GetArrayElementAtIndex(2), "B", "Junction", false);
+        data.ApplyModifiedPropertiesWithoutUndo();
+        Require(!map.TryLoad(out error) && error.Contains("START") && error.Contains("'B'") &&
+            !map.TryGetRoute("START", "A", out _), "A disconnected node must invalidate the previous cache.");
     }
 
     private static TourMap CreateMap(Transform parent)

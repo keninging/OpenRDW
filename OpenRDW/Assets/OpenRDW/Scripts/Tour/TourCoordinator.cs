@@ -10,7 +10,7 @@ using Stopwatch = System.Diagnostics.Stopwatch;
 
 public sealed class TourCoordinator : MonoBehaviour
 {
-    public const string DefaultIntent = "Visit the AI, robotics and space exhibits.";
+    public const string DefaultIntent = "Explore the museum exhibits.";
 
     [SerializeField] private TourMap map;
     [SerializeField] private GlobalConfiguration configuration;
@@ -207,7 +207,7 @@ public sealed class TourCoordinator : MonoBehaviour
     {
         ITourPlanner planner = fromHttp
             ? (ITourPlanner)new NetworkTourPlanner(plannerEndpoint, plannerTimeoutSeconds)
-            : new FixedTourPlanner();
+            : new FixedTourPlanner(map, PlanningSpeed);
         TourPlan response = null;
         string error = null;
         yield return planner.Request(request, (value, failure) => { response = value; error = failure; }, token);
@@ -219,7 +219,8 @@ public sealed class TourCoordinator : MonoBehaviour
         if (error != null || !TourPlanning.TryValidate(map, request, response, PlanningSpeed, out validationError))
         {
             string reason = error ?? validationError;
-            if (!UsesDualModel && (!fromHttp || !string.Equals(request.intent, DefaultIntent, StringComparison.Ordinal)))
+            if (!UsesDualModel && (!fromHttp || string.IsNullOrEmpty(request.firstPoiId) ||
+                !string.Equals(request.intent, DefaultIntent, StringComparison.Ordinal)))
             {
                 status = reason;
                 ReleaseRequest();
@@ -233,7 +234,7 @@ public sealed class TourCoordinator : MonoBehaviour
             else
             {
                 response = null;
-                yield return new FixedTourPlanner().Request(request, (value, _) => response = value, token);
+                yield return new FixedTourPlanner(map, PlanningSpeed).Request(request, (value, _) => response = value, token);
             }
             if (generation != requestGeneration || token.IsCancellationRequested)
                 yield break;
@@ -1136,7 +1137,8 @@ public sealed class TourCoordinator : MonoBehaviour
         segmentStartResets = ResetCount;
         var plannedDistance = map.GetRouteLength(from, segment.Waypoints);
         totalPlannedDistance += plannedDistance;
-        status = "Walking to " + target;
+        status = "Walking to " + (map.TryGetPoi(target, out var poi) && !string.IsNullOrEmpty(poi.displayName)
+            ? poi.displayName : target);
         var entry = new TourSessionLog.Entry
         {
             stateVersion = stateVersion,

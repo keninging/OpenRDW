@@ -13,6 +13,14 @@ public sealed class TourMap : MonoBehaviour
         public string[] tags;
         public Transform anchor;
         public bool required;
+        public bool deferred;
+    }
+
+    [Serializable]
+    public sealed class RoadNode
+    {
+        public string id;
+        public Transform anchor;
     }
 
     [Serializable]
@@ -24,95 +32,126 @@ public sealed class TourMap : MonoBehaviour
         public bool bidirectional;
     }
 
+    private sealed class Edge
+    {
+        public string From;
+        public string To;
+        public Vector2[] Points;
+        public double Length;
+    }
+
+    private sealed class Route
+    {
+        public IReadOnlyList<Vector2> Points;
+        public double Length;
+    }
+
     [SerializeField] private Transform entrance;
     [SerializeField] private string firstPoiId = "AI_01";
     [SerializeField] private Poi[] exhibits;
+    [SerializeField] private RoadNode[] roadNodes;
     [SerializeField] private Connection[] connections;
 
     public const string EntranceId = "START";
-    public string FirstPoiId => firstPoiId;
+    public string FirstPoiId => firstPoiId ?? string.Empty;
     public Vector2 EntrancePosition => Utilities.FlattenedPos2D(entrance.position);
     internal Vector2 EntranceForward => Utilities.FlattenedDir2D(entrance.forward);
 
     private readonly Dictionary<string, Poi> pois = new Dictionary<string, Poi>(StringComparer.Ordinal);
-    private readonly Dictionary<(string, string), IReadOnlyList<Vector2>> routes =
-        new Dictionary<(string, string), IReadOnlyList<Vector2>>();
+    private readonly Dictionary<(string, string), Route> routes = new Dictionary<(string, string), Route>();
 
     public bool TryLoad(out string error)
     {
         pois.Clear();
         routes.Clear();
-        if (entrance == null || exhibits == null || exhibits.Length == 0 || connections == null)
+        if (entrance == null || exhibits == null || connections == null)
         {
             error = "Tour map requires an entrance, POIs and connections.";
             return false;
         }
 
+        var positions = new SortedDictionary<string, Vector2>(StringComparer.Ordinal);
+        var registeredIds = new HashSet<string>(StringComparer.Ordinal);
+        var activeExhibits = new List<Poi>();
+        if (!Register(EntranceId, entrance))
+        {
+            error = "Invalid tour node: START.";
+            return false;
+        }
+
         foreach (var poi in exhibits)
         {
-            if (poi == null || string.IsNullOrWhiteSpace(poi.id) || poi.id == EntranceId ||
-                poi.anchor == null || pois.ContainsKey(poi.id))
+            if (poi == null || !Register(poi.id, poi.anchor))
             {
-                error = "Every exhibit requires a unique POI ID and an anchor.";
+                error = $"Invalid or duplicate exhibit '{poi?.id}'. Check its ID and anchor.";
                 return false;
             }
 
-            pois.Add(poi.id, poi);
+            if (poi.deferred)
+                positions.Remove(poi.id);
+            else
+                activeExhibits.Add(poi);
         }
 
-        if (string.IsNullOrEmpty(firstPoiId) || !pois.TryGetValue(firstPoiId, out var first) || !first.required)
+        foreach (var node in roadNodes ?? Array.Empty<RoadNode>())
         {
-            error = "The first POI must be a required exhibit.";
+            if (node == null || !Register(node.id, node.anchor))
+            {
+                error = $"Invalid or duplicate road node '{node?.id}'. Check its ID and anchor.";
+                return false;
+            }
+        }
+
+        if (activeExhibits.Count == 0)
+        {
+            error = "Tour map has no enabled exhibits.";
             return false;
         }
+
+        if (FirstPoiId.Length > 0 && !activeExhibits.Exists(poi => poi.id == FirstPoiId && poi.required))
+        {
+            error = $"The fixed first POI '{FirstPoiId}' must be an enabled required exhibit.";
+            return false;
+        }
+
+        var graph = new Dictionary<string, List<Edge>>(StringComparer.Ordinal);
+        foreach (var id in positions.Keys)
+            graph.Add(id, new List<Edge>());
 
         foreach (var connection in connections)
         {
-            if (connection == null || string.IsNullOrEmpty(connection.from) || string.IsNullOrEmpty(connection.to) ||
-                connection.from == connection.to || (connection.from != EntranceId && !pois.ContainsKey(connection.from)) ||
-                !pois.ContainsKey(connection.to) || (connection.from == EntranceId && connection.bidirectional))
-            {
-                error = "A tour connection has invalid endpoints.";
+            if (!TryAddConnection(connection, positions, graph, out error))
                 return false;
-            }
+        }
 
-            var corners = new List<Vector2>();
-            if (connection.corners != null)
+        var entry = FindShortestPaths(EntranceId, positions.Keys, graph);
+        foreach (var id in positions.Keys)
+        {
+            if (id != EntranceId && !entry.ContainsKey(id))
             {
-                foreach (var corner in connection.corners)
-                {
-                    if (corner == null)
-                    {
-                        error = "A tour connection has a missing corner.";
-                        return false;
-                    }
-
-                    corners.Add(Utilities.FlattenedPos2D(corner.position));
-                }
-            }
-
-            if (!TryAddRoute(connection.from, connection.to, corners))
-            {
-                error = "A tour connection is duplicated or has coincident waypoints.";
-                return false;
-            }
-
-            corners.Reverse();
-            if (connection.bidirectional && !TryAddRoute(connection.to, connection.from, corners))
-            {
-                error = "A reverse tour connection is duplicated or has coincident waypoints.";
+                error = $"No route from {EntranceId} to tour node '{id}'.";
                 return false;
             }
         }
 
-        if (!routes.ContainsKey((EntranceId, firstPoiId)))
+        CacheRoutes(EntranceId, entry, activeExhibits);
+        foreach (var poi in activeExhibits)
         {
-            error = "The entrance has no route to the first POI.";
-            return false;
+            pois.Add(poi.id, poi);
+            CacheRoutes(poi.id, FindShortestPaths(poi.id, positions.Keys, graph), activeExhibits);
         }
 
         error = null;
         return true;
+
+        bool Register(string id, Transform anchor)
+        {
+            if (string.IsNullOrWhiteSpace(id) || !TryReadPoint(anchor, out var point) || !registeredIds.Add(id))
+                return false;
+
+            positions.Add(id, point);
+            return true;
+        }
     }
 
     public bool TryGetPoi(string id, out Poi poi)
@@ -123,32 +162,39 @@ public sealed class TourMap : MonoBehaviour
 
     public bool TryGetRoute(string from, string to, out IReadOnlyList<Vector2> waypoints)
     {
-        return routes.TryGetValue((from, to), out waypoints);
+        routes.TryGetValue((from, to), out var route);
+        waypoints = route?.Points;
+        return waypoints != null;
     }
 
     public float GetRouteLength(string from, IReadOnlyList<Vector2> waypoints)
     {
         var last = from == EntranceId ? EntrancePosition : Utilities.FlattenedPos2D(pois[from].anchor.position);
-        float length = 0;
+        double length = 0;
         foreach (var point in waypoints)
         {
             length += Vector2.Distance(last, point);
             last = point;
         }
 
-        return length;
+        return (float)length;
     }
 
     public TourPlanRequest CreateRequest(string intent, int budgetSeconds, float speed)
     {
-        var descriptors = new List<TourPoiDescriptor>(exhibits.Length);
+        var descriptors = new List<TourPoiDescriptor>(pois.Count);
         var required = new List<string>();
+        var routeDescriptors = new List<TourRouteDescriptor>(routes.Count);
         foreach (var poi in exhibits)
         {
+            if (!pois.ContainsKey(poi.id))
+                continue;
+
+            AddRoute(EntranceId, poi.id);
             var neighbors = new List<string>();
             foreach (var other in exhibits)
             {
-                if (routes.ContainsKey((poi.id, other.id)))
+                if (AddRoute(poi.id, other.id))
                     neighbors.Add(other.id);
             }
 
@@ -165,44 +211,153 @@ public sealed class TourMap : MonoBehaviour
                 required.Add(poi.id);
         }
 
-        var routeDescriptors = new List<TourRouteDescriptor>(routes.Count);
-        foreach (var route in routes)
-        {
-            routeDescriptors.Add(new TourRouteDescriptor
-            {
-                from = route.Key.Item1,
-                to = route.Key.Item2,
-                estimatedSeconds = GetRouteLength(route.Key.Item1, route.Value) / speed
-            });
-        }
-
         return new TourPlanRequest
         {
             intent = intent,
             timeBudgetSeconds = budgetSeconds,
-            firstPoiId = firstPoiId,
+            firstPoiId = FirstPoiId,
             requiredPoiIds = required.ToArray(),
             pois = descriptors.ToArray(),
             routes = routeDescriptors.ToArray()
         };
+
+        bool AddRoute(string from, string to)
+        {
+            if (!routes.TryGetValue((from, to), out var route))
+                return false;
+
+            routeDescriptors.Add(new TourRouteDescriptor
+            {
+                from = from, to = to, estimatedSeconds = (float)(route.Length / speed)
+            });
+            return true;
+        }
     }
 
-    private bool TryAddRoute(string from, string to, List<Vector2> corners)
+    private static bool TryAddConnection(Connection connection, SortedDictionary<string, Vector2> positions,
+        Dictionary<string, List<Edge>> graph, out string error)
     {
-        var key = (from, to);
-        if (routes.ContainsKey(key))
-            return false;
-
-        var waypoints = new List<Vector2>(corners) { Utilities.FlattenedPos2D(pois[to].anchor.position) };
-        var last = from == EntranceId ? EntrancePosition : Utilities.FlattenedPos2D(pois[from].anchor.position);
-        foreach (var point in waypoints)
+        string from = connection?.from;
+        string to = connection?.to;
+        string label = $"Tour connection '{from}' → '{to}'";
+        if (string.IsNullOrEmpty(from) || string.IsNullOrEmpty(to) || from == to ||
+            !positions.TryGetValue(from, out var origin) || !positions.TryGetValue(to, out var target))
         {
-            if ((point - last).sqrMagnitude <= 0.01f)
-                return false;
-            last = point;
+            error = label + " has invalid endpoints.";
+            return false;
         }
 
-        routes.Add(key, waypoints.AsReadOnly());
+        if (graph[from].Exists(edge => edge.To == to) ||
+            (connection.bidirectional && graph[to].Exists(edge => edge.To == from)))
+        {
+            error = label + " duplicates a directed connection.";
+            return false;
+        }
+
+        var points = new List<Vector2> { origin };
+        foreach (var corner in connection.corners ?? Array.Empty<Transform>())
+        {
+            if (!TryReadPoint(corner, out var point))
+            {
+                error = label + " has an invalid corner.";
+                return false;
+            }
+            points.Add(point);
+        }
+        points.Add(target);
+
+        double length = 0;
+        for (int i = 1; i < points.Count; i++)
+        {
+            float distance = Vector2.Distance(points[i - 1], points[i]);
+            if (distance <= 0.0001f || !IsFinite(distance))
+            {
+                error = label + " has a zero-length or invalid waypoint step.";
+                return false;
+            }
+            length += distance;
+        }
+
+        graph[from].Add(MakeEdge(from, to));
+        if (connection.bidirectional)
+        {
+            points.Reverse();
+            graph[to].Add(MakeEdge(to, from));
+        }
+
+        error = null;
         return true;
+
+        Edge MakeEdge(string start, string end) => new Edge
+        {
+            From = start, To = end, Points = points.GetRange(1, points.Count - 1).ToArray(), Length = length
+        };
     }
+
+    private static Dictionary<string, Edge> FindShortestPaths(string from, IEnumerable<string> sortedIds,
+        Dictionary<string, List<Edge>> graph)
+    {
+        var distances = new Dictionary<string, double>(StringComparer.Ordinal) { [from] = 0 };
+        var previous = new Dictionary<string, Edge>(StringComparer.Ordinal);
+        var settled = new HashSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i < graph.Count; i++)
+        {
+            string closest = null;
+            double best = double.PositiveInfinity;
+            // Ordinal node order breaks ties independently of inspector connection order.
+            foreach (var id in sortedIds)
+            {
+                if (!settled.Contains(id) && distances.TryGetValue(id, out var distance) && distance < best)
+                {
+                    closest = id;
+                    best = distance;
+                }
+            }
+
+            if (closest == null)
+                break;
+
+            settled.Add(closest);
+            foreach (var edge in graph[closest])
+            {
+                double total = best + edge.Length;
+                if (!distances.TryGetValue(edge.To, out var known) || total < known)
+                {
+                    distances[edge.To] = total;
+                    previous[edge.To] = edge;
+                }
+            }
+        }
+        return previous;
+    }
+
+    private void CacheRoutes(string from, Dictionary<string, Edge> previous, List<Poi> targets)
+    {
+        foreach (var poi in targets)
+        {
+            if (!previous.TryGetValue(poi.id, out var edge))
+                continue;
+
+            var legs = new Stack<Edge>();
+            double length = 0;
+            do
+            {
+                legs.Push(edge);
+                length += edge.Length;
+            } while (previous.TryGetValue(edge.From, out edge));
+
+            var points = new List<Vector2>();
+            foreach (var leg in legs)
+                points.AddRange(leg.Points);
+            routes.Add((from, poi.id), new Route { Points = points.AsReadOnly(), Length = length });
+        }
+    }
+
+    private static bool TryReadPoint(Transform anchor, out Vector2 point)
+    {
+        point = anchor == null ? default : Utilities.FlattenedPos2D(anchor.position);
+        return anchor != null && IsFinite(point.x) && IsFinite(point.y);
+    }
+
+    private static bool IsFinite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
 }

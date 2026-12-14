@@ -14,6 +14,7 @@ public static class HttpTourPlanner
 {
     public const string DefaultEndpoint = "http://127.0.0.1:8765/tour/plan";
     public const int DefaultTimeoutSeconds = 65;
+    private const int MaximumRequestBytes = 32 * 1024;
     private const int MaximumReplanBytes = 32 * 1024;
     private const string JsonWhitespace = @"[ \t\r\n]*";
     private const string JsonString = @"""(?:[^""\\\x00-\x1f]|\\(?:[""\\/bfnrt]|u[0-9a-fA-F]{4}))*""";
@@ -72,7 +73,7 @@ public static class HttpTourPlanner
 
         int requestTimeout = timeoutSeconds > 0 ? timeoutSeconds : DefaultTimeoutSeconds;
         byte[] payload = Encoding.UTF8.GetBytes(SerializeGuidance(request));
-        if (payload.Length > MaximumReplanBytes)
+        if (payload.Length > MaximumRequestBytes)
         {
             onComplete(null, "The tour guidance request is too large.");
             yield break;
@@ -142,9 +143,9 @@ public static class HttpTourPlanner
 
         int requestTimeout = timeoutSeconds > 0 ? timeoutSeconds : DefaultTimeoutSeconds;
         var payload = Encoding.UTF8.GetBytes(replan ? JsonConvert.SerializeObject(request) : JsonUtility.ToJson(request));
-        if (replan && payload.Length > MaximumReplanBytes)
+        if (payload.Length > MaximumRequestBytes)
         {
-            onComplete(null, "The tour replan request is too large.");
+            onComplete(null, $"The tour request is {payload.Length} bytes and exceeds the 32 KiB limit.");
             yield break;
         }
 

@@ -17,10 +17,11 @@ public static class MuseumTourExperimentChecks
     private const string StageKey = "OpenRDW.ExperimentChecks.Stage";
     private const string DeadlineKey = "OpenRDW.ExperimentChecks.Deadline";
     private const int TourBudgetSeconds = 120;
-    private const int TightBudgetSeconds = 26;
+    private static int TightBudgetSeconds => legacyFixture ? 26 : 64;
     private const float TimeoutSeconds = 180;
-    private const string HistoryId = "HISTORY_01";
-    private static readonly string[] RequiredOrder = { "AI_01", "ROBOT_01", "SPACE_01" };
+    private static string OptionalPoiId => legacyFixture ? "HISTORY_01" : "227114";
+    private static bool legacyFixture;
+    private static string[] requiredOrder;
     private static readonly TourExperimentMode[] ExperimentModes =
     {
         TourExperimentMode.Fixed, TourExperimentMode.LegacyAdaptive, TourExperimentMode.ExpectedResets,
@@ -147,7 +148,8 @@ public static class MuseumTourExperimentChecks
 
     private static void StartMode()
     {
-        EditorSceneManager.OpenScene(Mode == 'O' ? OriginalPath : MuseumPath, OpenSceneMode.Single);
+        EditorSceneManager.OpenScene(Mode == 'O' ? OriginalPath : Argument("-openrdwExperimentScene") ?? MuseumPath,
+            OpenSceneMode.Single);
         var config = UnityEngine.Object.FindObjectOfType<GlobalConfiguration>();
         Require(config != null, "The scene has no GlobalConfiguration.");
         config.movementController = GlobalConfiguration.MovementController.AutoPilot;
@@ -243,6 +245,12 @@ public static class MuseumTourExperimentChecks
         configuration = UnityEngine.Object.FindObjectOfType<GlobalConfiguration>();
         var coordinator = UnityEngine.Object.FindObjectOfType<TourCoordinator>();
         Require(configuration != null && coordinator != null, "The museum configuration or coordinator is missing.");
+        var map = UnityEngine.Object.FindObjectOfType<TourMap>();
+        string mapError = null;
+        Require(map != null && map.TryLoad(out mapError), "Museum route fixture failed to load: " + mapError);
+        legacyFixture = map.FirstPoiId == "AI_01";
+        requiredOrder = map.CreateRequest(TourCoordinator.DefaultIntent, TourBudgetSeconds,
+            configuration.translationSpeed).requiredPoiIds;
         string endpoint = Argument("-openrdwPlanEndpoint");
         bool exerciseSustainedRisk = HasArgument("-openrdwExerciseSustainedRisk");
         if (endpoint != null || exerciseSustainedRisk)
@@ -338,7 +346,7 @@ public static class MuseumTourExperimentChecks
             {
                 var coordinator = UnityEngine.Object.FindObjectOfType<TourCoordinator>();
                 sentIntentUpdate = coordinator.RequestIntentUpdate(revisedIntent,
-                    HasArgument("-openrdwAddHistoryRequirement") ? new[] { HistoryId } : Array.Empty<string>());
+                    HasArgument("-openrdwAddHistoryRequirement") ? new[] { OptionalPoiId } : Array.Empty<string>());
                 Require(sentIntentUpdate, "The production coordinator rejected the configured intent update.");
             }
         }
@@ -366,8 +374,8 @@ public static class MuseumTourExperimentChecks
         }
         Require(end.endState == 0, "Tour failed: " + end.status);
         var required = HasArgument("-openrdwAddHistoryRequirement")
-            ? RequiredOrder.Concat(new[] { HistoryId }).ToArray()
-            : RequiredOrder;
+            ? requiredOrder.Concat(new[] { OptionalPoiId }).ToArray()
+            : requiredOrder;
         Require(!end.overBudget && end.requiredCount == required.Length &&
             end.requiredVisited == end.requiredCount && required.All(poi => end.order.Contains(poi)) &&
             end.order.Length == end.order.Distinct().Count(), "Budget or unique required POI coverage failed.");
@@ -455,8 +463,8 @@ public static class MuseumTourExperimentChecks
         }
         if (usedIntermediateRoute)
             Require(sawIntermediateWaypoint, "The AutoPilot did not advance an ordinary intermediate waypoint.");
-        if (!fromHttp && (Mode == 'A' || Mode == 'B'))
-            Require(end.order.SequenceEqual(RequiredOrder) && end.resets == 6,
+        if (legacyFixture && !fromHttp && (Mode == 'A' || Mode == 'B'))
+            Require(end.order.SequenceEqual(requiredOrder) && end.resets == 6,
                 "The default first-version 3-POI / 6-Reset baseline changed.");
 
         string expectation = Argument("-openrdwExpectReplan");
@@ -474,12 +482,12 @@ public static class MuseumTourExperimentChecks
             {
                 Require(!replans[0].feasible && !string.IsNullOrEmpty(replans[0].status) &&
                     replans[0].status.IndexOf("visitor updated", StringComparison.OrdinalIgnoreCase) >= 0 &&
-                    end.order.SequenceEqual(RequiredOrder), "A superseded model response replaced the active tour.");
+                    end.order.SequenceEqual(first.order), "A superseded model response replaced the active tour.");
             }
             else if (accepted || HasArgument("-openrdwAddHistoryRequirement"))
-                Require(end.order.Contains(HistoryId), "The revised visit omitted the requested history exhibit.");
+                Require(end.order.Contains(OptionalPoiId), "The revised visit omitted the requested optional exhibit.");
             else
-                Require(end.order.SequenceEqual(RequiredOrder), "Rejected replan changed the baseline visit.");
+                Require(end.order.SequenceEqual(first.order), "Rejected replan changed the baseline visit.");
         }
 
         double maxDecisionMs = events.Where(entry => entry.eventName == "decision")

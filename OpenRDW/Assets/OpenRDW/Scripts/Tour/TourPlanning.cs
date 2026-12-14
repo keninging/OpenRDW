@@ -11,17 +11,22 @@ public interface ITourPlanner
 
 public sealed class FixedTourPlanner : ITourPlanner
 {
+    private readonly TourMap map;
+    private readonly float speed;
+
+    public FixedTourPlanner(TourMap map, float speed)
+    {
+        this.map = map;
+        this.speed = speed;
+    }
+
     public System.Collections.IEnumerator Request(TourPlanRequest request, Action<TourPlan, string> onComplete,
         CancellationToken cancellationToken)
     {
         if (!cancellationToken.IsCancellationRequested)
         {
-            onComplete(new TourPlan
-            {
-                theme = "AI, robotics and space",
-                selectedOptionalPoiIds = Array.Empty<string>(),
-                visitOrder = new[] { "AI_01", "ROBOT_01", "SPACE_01" }
-            }, null);
+            TourPlan plan = TourPlanning.CreateDeterministicFallback(map, request, speed);
+            onComplete(plan, plan == null ? "No local tour fits the configured routes and time budget." : null);
         }
         yield break;
     }
@@ -51,10 +56,16 @@ internal static class TourPlanning
 
     public static bool TryValidate(TourMap map, TourPlanRequest request, TourPlan plan, float speed, out string error)
     {
-        error = "The planner must return a theme, optional exhibits and a visit order starting at the first POI.";
+        error = "The planner must return a theme, optional exhibits and a nonempty visit order.";
         if (plan == null || string.IsNullOrWhiteSpace(plan.theme) || plan.selectedOptionalPoiIds == null ||
-            plan.visitOrder == null || plan.visitOrder.Length == 0 || plan.visitOrder[0] != request.firstPoiId)
+            plan.visitOrder == null || plan.visitOrder.Length == 0)
             return false;
+
+        if (!string.IsNullOrEmpty(request.firstPoiId) && plan.visitOrder[0] != request.firstPoiId)
+        {
+            error = $"The tour must start at the fixed first exhibit '{request.firstPoiId}'.";
+            return false;
+        }
 
         var expected = new HashSet<string>(request.requiredPoiIds, StringComparer.Ordinal);
         foreach (var id in plan.selectedOptionalPoiIds)
@@ -70,9 +81,14 @@ internal static class TourPlanning
         float length = 0;
         foreach (var id in plan.visitOrder)
         {
-            if (!expected.Remove(id) || !map.TryGetRoute(from, id, out var points))
+            if (!expected.Remove(id))
             {
-                error = "The visit order has an unexpected, repeated or unreachable POI.";
+                error = $"The visit order has an unexpected or repeated exhibit '{id}'.";
+                return false;
+            }
+            if (!map.TryGetRoute(from, id, out var points))
+            {
+                error = $"No route from '{from}' to exhibit '{id}'.";
                 return false;
             }
 
@@ -86,7 +102,7 @@ internal static class TourPlanning
             return false;
         }
 
-        if (speed <= 0 || length / speed > request.timeBudgetSeconds)
+        if (!(speed > 0) || float.IsInfinity(speed) || length / speed > request.timeBudgetSeconds)
         {
             error = "The estimated walking time exceeds the requested budget.";
             return false;
@@ -98,9 +114,26 @@ internal static class TourPlanning
 
     public static TourPlan CreateDeterministicFallback(TourMap map, TourPlanRequest request, float speed)
     {
-        if (map == null || request?.requiredPoiIds == null || request.requiredPoiIds.Length == 0 ||
+        if (map == null || request?.requiredPoiIds == null ||
             speed <= 0f || float.IsNaN(speed) || float.IsInfinity(speed))
             return null;
+
+        if (request.requiredPoiIds.Length == 0)
+        {
+            foreach (var route in request.routes)
+            {
+                if (route.from == TourMap.EntranceId && route.estimatedSeconds <= request.timeBudgetSeconds)
+                {
+                    return new TourPlan
+                    {
+                        theme = "Local deterministic tour",
+                        selectedOptionalPoiIds = new[] { route.to },
+                        visitOrder = new[] { route.to }
+                    };
+                }
+            }
+            return null;
+        }
 
         string[] selectedOrder = null;
         var remaining = new List<string>(request.requiredPoiIds);
@@ -163,7 +196,7 @@ internal static class TourPlanning
 
             foreach (var id in remaining)
             {
-                if ((index == 0 && firstPoi != null && id != firstPoi) ||
+                if ((index == 0 && !string.IsNullOrEmpty(firstPoi) && id != firstPoi) ||
                     used.Contains(id) || !map.TryGetRoute(origin, id, out var points))
                     continue;
 
