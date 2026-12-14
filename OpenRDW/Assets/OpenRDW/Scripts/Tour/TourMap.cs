@@ -1,6 +1,13 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.AI;
+
+public enum TourRouteSource
+{
+    GeometryRoadNetwork = 0,
+    NavMesh = 1
+}
 
 public sealed class TourMap : MonoBehaviour
 {
@@ -51,9 +58,20 @@ public sealed class TourMap : MonoBehaviour
     [SerializeField] private Poi[] exhibits;
     [SerializeField] private RoadNode[] roadNodes;
     [SerializeField] private Connection[] connections;
+    [Header("Route Source")]
+    [Tooltip("Geometry keeps the authored road network. NavMesh uses the active baked NavMesh.")]
+    [SerializeField] private TourRouteSource routeSource = TourRouteSource.GeometryRoadNetwork;
+    [Header("NavMesh Path Settings")]
+    [Tooltip("Must match the Agent Type ID used by the scene's NavMeshSurface.")]
+    [SerializeField] private int navMeshAgentTypeId = 0;
+    [Tooltip("Areas allowed for route queries.")]
+    [SerializeField] private int navMeshAreaMask = NavMesh.AllAreas;
+    [Tooltip("Maximum distance from an entrance or POI anchor to the NavMesh.")]
+    [SerializeField, Min(0.05f)] private float navMeshSampleDistance = 0.5f;
 
     public const string EntranceId = "START";
     public string FirstPoiId => firstPoiId ?? string.Empty;
+    public TourRouteSource RouteSource => routeSource;
     public Vector2 EntrancePosition => Utilities.FlattenedPos2D(entrance.position);
     internal Vector2 EntranceForward => Utilities.FlattenedDir2D(entrance.forward);
 
@@ -64,9 +82,24 @@ public sealed class TourMap : MonoBehaviour
     {
         pois.Clear();
         routes.Clear();
-        if (entrance == null || exhibits == null || connections == null)
+        if (entrance == null || exhibits == null)
         {
-            error = "Tour map requires an entrance, POIs and connections.";
+            error = "Tour map requires an entrance and POIs.";
+            return false;
+        }
+
+        if (routeSource == TourRouteSource.NavMesh)
+            return TryLoadNavMesh(out error);
+
+        if (routeSource != TourRouteSource.GeometryRoadNetwork)
+        {
+            error = "Tour map has an unsupported route source.";
+            return false;
+        }
+
+        if (connections == null)
+        {
+            error = "Geometry route planning requires connections.";
             return false;
         }
 
@@ -351,6 +384,107 @@ public sealed class TourMap : MonoBehaviour
                 points.AddRange(leg.Points);
             routes.Add((from, poi.id), new Route { Points = points.AsReadOnly(), Length = length });
         }
+    }
+
+    private bool TryLoadNavMesh(out string error)
+    {
+        var activeExhibits = new List<Poi>();
+        var registeredIds = new HashSet<string>(StringComparer.Ordinal) { EntranceId };
+        foreach (var poi in exhibits)
+        {
+            if (poi == null || string.IsNullOrWhiteSpace(poi.id) || poi.id == EntranceId || poi.anchor == null ||
+                !registeredIds.Add(poi.id) || !TryReadPoint(poi.anchor, out _))
+            {
+                error = $"Invalid or duplicate exhibit '{poi?.id}'. Check its ID and anchor.";
+                return false;
+            }
+
+            if (!poi.deferred)
+                activeExhibits.Add(poi);
+        }
+
+        if (!TryReadPoint(entrance, out _))
+        {
+            error = "Invalid tour node: START.";
+            return false;
+        }
+
+        if (activeExhibits.Count == 0)
+        {
+            error = "Tour map has no enabled exhibits.";
+            return false;
+        }
+
+        if (FirstPoiId.Length > 0 && !activeExhibits.Exists(poi => poi.id == FirstPoiId && poi.required))
+        {
+            error = $"The fixed first POI '{FirstPoiId}' must be an enabled required exhibit.";
+            return false;
+        }
+
+        if (navMeshAreaMask == 0 || !IsFinite(navMeshSampleDistance) || navMeshSampleDistance <= 0f)
+        {
+            error = "NavMesh requires a nonzero area mask and a positive finite sample distance.";
+            return false;
+        }
+
+        var buildSettings = NavMesh.GetSettingsByID(navMeshAgentTypeId);
+        if (buildSettings.agentTypeID != navMeshAgentTypeId)
+        {
+            error = $"NavMesh agent type ID {navMeshAgentTypeId} is not configured in Navigation settings.";
+            return false;
+        }
+
+        var provider = new TourNavMeshPathProvider(navMeshAgentTypeId, navMeshAreaMask, navMeshSampleDistance);
+        var loadedRoutes = new Dictionary<(string, string), Route>();
+        var origins = new List<(string Id, Transform Anchor)> { (EntranceId, entrance) };
+        origins.AddRange(activeExhibits.ConvertAll(poi => (poi.id, poi.anchor)));
+
+        foreach (var origin in origins)
+        {
+            foreach (var target in activeExhibits)
+            {
+                if (origin.Id == target.id)
+                    continue;
+
+                if (!provider.TryGetPath(origin.Anchor, target.anchor, out var points, out var pathError))
+                {
+                    if (origin.Id == EntranceId)
+                    {
+                        error = $"No complete NavMesh route from {EntranceId} to '{target.id}'. {pathError}";
+                        return false;
+                    }
+
+                    continue;
+                }
+
+                float length = CalculateLength(Utilities.FlattenedPos2D(origin.Anchor.position), points);
+                loadedRoutes.Add((origin.Id, target.id), new Route
+                {
+                    Points = points,
+                    Length = length
+                });
+            }
+        }
+
+        foreach (var poi in activeExhibits)
+            pois.Add(poi.id, poi);
+        foreach (var route in loadedRoutes)
+            routes.Add(route.Key, route.Value);
+
+        error = null;
+        return true;
+    }
+
+    private static float CalculateLength(Vector2 start, IReadOnlyList<Vector2> waypoints)
+    {
+        double length = 0d;
+        foreach (var waypoint in waypoints)
+        {
+            length += Vector2.Distance(start, waypoint);
+            start = waypoint;
+        }
+
+        return (float)length;
     }
 
     private static bool TryReadPoint(Transform anchor, out Vector2 point)
