@@ -3,6 +3,7 @@
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+from copy import deepcopy
 from threading import Thread
 from time import sleep
 import unittest
@@ -155,6 +156,39 @@ def dual_guidance_request(motion="Keyboard", model="keyboard.waypoint.v1"):
     return request
 
 
+def ours_guidance_request():
+    request = dual_guidance_request("HMD", "hmd.waypoint.v1")
+    request["schemaVersion"] = server.OURS_GUIDANCE_VERSION
+    request["semanticPlan"]["intent"] = "继续参观机器人与太空展品"
+    request["context"] = {
+        "planVersion": 2, "originalIntent": "参观科技展览",
+        "plan": {"theme": "Science", "selectedOptionalPoiIds": [], "visitOrder": list(POIS[:3])},
+        "pois": [{"id": poi, "name": poi, "description": "Fixture exhibit", "tags": ["science"],
+                  "connectedPoiIds": [other for other in POIS if other != poi]} for poi in POIS],
+        "guidanceHistory": [{"decisionId": 1, "segmentId": 1, "nextPoiId": "AI_01",
+                             "semanticGuidance": "我们先了解人工智能。"}],
+        "predictionSettings": {
+            "motionModel": "hmd.waypoint.v1", "nominalSpeedMetersPerSecond": 1.2,
+            "nominalTurnDegreesPerSecond": 90, "sampleCount": 20, "randomSeed": 20261207,
+            "minimumSpeedMultiplier": 0.9, "maximumSpeedMultiplier": 1.1, "tailQuantile": 0.8,
+            "interpretation": "configured_waypoint_scenarios_not_calibrated_human_probability",
+        },
+        "feedback": {"observations": 1, "resetCountMae": 0.5},
+        "candidateSearch": {"limit": 24, "generated": 2, "truncated": False},
+    }
+    for item in request["candidates"]:
+        item["evaluation"] = {
+            "nextSegment": dict(item["prediction"], expectedResets=1, estimatedSeconds=20),
+            "remainingTour": deepcopy(item["prediction"]), "legacyResetCounts": [1, 2, 1],
+            "remainingRouteLengthMeters": 20,
+        }
+    return request
+
+
+def ours_model_response(request):
+    return dict(model_guidance(request), nextPoiId="ROBOT_01", semanticGuidance="接下来参观机器人展品，延续刚才的人工智能主题。")
+
+
 def model_plan(*order, optional=()):
     return {"theme": "Science and computing", "visitOrder": list(order), "selectedOptionalPoiIds": list(optional)}
 
@@ -215,6 +249,68 @@ class TourPlannerIntegrationTests(unittest.TestCase):
             return response.status, json.loads(response.read())
         finally:
             connection.close()
+
+    def test_ours_dual_output_forwards_context_and_sets_provider_identity(self):
+        request = ours_guidance_request()
+        self.provider.reply = (200, json.dumps(ours_model_response(request)), 0)
+        status, response = self.post("/tour/guidance", request)
+        self.assertEqual(status, 200)
+        self.assertEqual(response["nextPoiId"], "ROBOT_01")
+        self.assertIn("机器人", response["semanticGuidance"])
+        self.assertEqual(response["modelSource"], "127.0.0.1/mock-model")
+        forwarded = json.loads(self.provider.last_request[1]["messages"][1]["content"])
+        self.assertEqual(forwarded, request)
+        self.assertIn("visitor guide", self.provider.last_request[1]["messages"][0]["content"])
+
+    def test_ours_rejects_route_text_and_correlation_errors(self):
+        request = ours_guidance_request()
+        valid = ours_model_response(request)
+        invalid = [dict(valid, nextPoiId="SPACE_01"), dict(valid, selectedCandidateId="invented"),
+                   dict(valid, semanticGuidance=""), dict(valid, semanticGuidance=" " * 5),
+                   dict(valid, semanticGuidance="文" * 1001), dict(valid, semanticGuidance="hello\x00"),
+                   dict(valid, semanticGuidance="\ud800"),
+                   dict(valid, stateVersion=99), dict(valid, modelSource="forged")]
+        missing = dict(valid)
+        del missing["semanticGuidance"]
+        invalid.append(missing)
+        for reply in invalid:
+            with self.subTest(reply=reply):
+                self.provider.reply = (200, json.dumps(reply), 0)
+                self.assertEqual(self.post("/tour/guidance", request)[0], 502)
+
+    def test_ours_unicode_limit_counts_code_points(self):
+        request = ours_guidance_request()
+        self.provider.reply = (200, json.dumps(dict(ours_model_response(request), semanticGuidance="🛰" * 1000)), 0)
+        self.assertEqual(self.post("/tour/guidance", request)[0], 200)
+
+    def test_ours_rejects_invalid_context_before_calling_provider(self):
+        source = ours_guidance_request()
+        mutations = [
+            lambda x: x["context"].update(planVersion=0),
+            lambda x: x["context"]["plan"].update(visitOrder=["UNKNOWN"]),
+            lambda x: x["context"]["guidanceHistory"][0].update(decisionId=x["decisionId"]),
+            lambda x: x["context"]["guidanceHistory"][0].update(nextPoiId=[]),
+            lambda x: x["context"]["predictionSettings"].update(sampleCount=0),
+            lambda x: x["context"]["predictionSettings"].update(motionModel="autopilot.shadow.v1"),
+            lambda x: x["candidates"][0]["evaluation"]["nextSegment"].update(expectedResets=float("nan")),
+            lambda x: x["candidates"][0]["evaluation"].update(legacyResetCounts=[1]),
+            lambda x: x["candidates"][0]["evaluation"].update(remainingTour={}),
+            lambda x: x["context"]["candidateSearch"].update(truncated="false"),
+        ]
+        for mutate in mutations:
+            request = deepcopy(source)
+            mutate(request)
+            self.provider.last_request = None
+            with self.subTest(request=request):
+                self.assertEqual(self.post("/tour/guidance", request)[0], 400)
+                self.assertIsNone(self.provider.last_request)
+
+    def test_ours_rejects_provider_narration_and_duplicate_fields(self):
+        request = ours_guidance_request()
+        raw = json.dumps(ours_model_response(request))
+        for content in ("```json\n" + raw + "\n```", raw[:-1] + ', "nextPoiId": "SPACE_01"}'):
+            self.provider.reply = (200, content, 0)
+            self.assertEqual(self.post("/tour/guidance", request)[0], 502)
 
     def test_initial_endpoint_preserves_original_contract(self):
         request = initial_request()

@@ -34,6 +34,13 @@ public static class HttpTourPlanner
         JsonWhitespace + GuidanceProperty + @"\}" + JsonWhitespace + @"\z",
         RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
 
+    private static readonly Regex OursGuidanceJson = new Regex(@"\A" + JsonWhitespace + @"\{" + JsonWhitespace +
+        GuidanceProperty + "," + JsonWhitespace + GuidanceProperty + "," + JsonWhitespace + GuidanceProperty +
+        "," + JsonWhitespace + GuidanceProperty + "," + JsonWhitespace + GuidanceProperty + "," +
+        JsonWhitespace + GuidanceProperty + "," + JsonWhitespace + GuidanceProperty + "," +
+        JsonWhitespace + GuidanceProperty + @"\}" + JsonWhitespace + @"\z",
+        RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+
     public static IEnumerator Request(string endpoint, TourPlanRequest request, Action<TourPlan, string> onComplete,
         CancellationToken cancellationToken = default, int timeoutSeconds = DefaultTimeoutSeconds) =>
         RequestPlan(endpoint, request, onComplete, cancellationToken, timeoutSeconds, false);
@@ -239,11 +246,11 @@ public static class HttpTourPlanner
 
     internal static string SerializeGuidance(TourGuidanceRequest request)
     {
-        if (request.schemaVersion != TourGuidanceSchema.DualModelVersion)
+        if (!TourGuidanceSchema.IsJoint(request.schemaVersion))
             return JsonConvert.SerializeObject(request);
 
         var state = request.state;
-        return JsonConvert.SerializeObject(new
+        var wire = JObject.FromObject(new
         {
             request.schemaVersion, request.sessionId, request.decisionId, request.stateVersion, request.reason,
             semanticPlan = request.task,
@@ -264,6 +271,13 @@ public static class HttpTourPlanner
                 candidate.prediction
             })
         });
+        if (request.schemaVersion == TourGuidanceSchema.OursVersion)
+        {
+            wire["context"] = JObject.FromObject(request.context);
+            for (int i = 0; i < request.candidates.Length; i++)
+                wire["candidates"][i]["evaluation"] = JObject.FromObject(request.candidates[i].evaluation);
+        }
+        return wire.ToString(Formatting.None);
     }
 
     internal static TourGuidanceResponse ParseGuidance(string json, string schemaVersion = TourGuidanceSchema.Version)
@@ -273,7 +287,8 @@ public static class HttpTourPlanner
 
         try
         {
-            if (!GuidanceJson.IsMatch(json))
+            bool ours = schemaVersion == TourGuidanceSchema.OursVersion;
+            if (!(ours ? OursGuidanceJson : GuidanceJson).IsMatch(json))
                 return null;
 
             using (var reader = new JsonTextReader(new StringReader(json))
@@ -286,7 +301,7 @@ public static class HttpTourPlanner
                 {
                     DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error
                 });
-                if (reader.Read() || data.Count != 6 ||
+                if (reader.Read() || data.Count != (ours ? 8 : 6) ||
                     data["schemaVersion"]?.Type != JTokenType.String ||
                     data["sessionId"]?.Type != JTokenType.String ||
                     data["decisionId"]?.Type != JTokenType.Integer ||
@@ -307,8 +322,16 @@ public static class HttpTourPlanner
                     !string.Equals((string)data["schemaVersion"], schemaVersion, StringComparison.Ordinal))
                     return null;
 
+                if (ours && (data["nextPoiId"]?.Type != JTokenType.String ||
+                    data["semanticGuidance"]?.Type != JTokenType.String ||
+                    string.IsNullOrWhiteSpace((string)data["nextPoiId"]) ||
+                    ((string)data["nextPoiId"]).Length > 128 ||
+                    !OursGuidance.IsValidText((string)data["semanticGuidance"])))
+                    return null;
                 return new TourGuidanceResponse
                 {
+                    nextPoiId = ours ? (string)data["nextPoiId"] : null,
+                    semanticGuidance = ours ? (string)data["semanticGuidance"] : null,
                     schemaVersion = schemaVersion,
                     sessionId = sessionId,
                     decisionId = (int)decision,

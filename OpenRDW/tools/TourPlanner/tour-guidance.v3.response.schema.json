@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Ours route decision and visitor semantic guidance",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "sessionId", "decisionId", "stateVersion", "selectedCandidateId", "nextPoiId", "semanticGuidance", "modelSource"],
+  "properties": {
+    "schemaVersion": {"const": "tour-guidance.v3"},
+    "sessionId": {"type": "string", "minLength": 1, "maxLength": 64},
+    "decisionId": {"type": "integer", "minimum": 1},
+    "stateVersion": {"type": "integer", "minimum": 0},
+    "selectedCandidateId": {"type": "string", "minLength": 1, "maxLength": 160},
+    "nextPoiId": {"type": "string", "minLength": 1, "maxLength": 128},
+    "semanticGuidance": {"type": "string", "minLength": 1, "maxLength": 1000, "pattern": "\\S"},
+    "modelSource": {"type": "string", "minLength": 1, "maxLength": 64}
+  }
+}

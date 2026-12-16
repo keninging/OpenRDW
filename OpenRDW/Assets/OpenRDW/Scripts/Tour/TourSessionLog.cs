@@ -17,6 +17,12 @@ internal sealed class TourSessionLog
         public int resetEventVersion;
         public int guidanceRequestId;
         public string guidanceSchemaVersion;
+        public int planVersion;
+        public string nextPoiId;
+        public string semanticGuidance;
+        public string requestJson;
+        public string responseJson;
+        public bool candidatesTruncated;
         public string currentPoiId;
         public string selectedCandidateId;
         public string modelSource;

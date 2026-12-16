@@ -108,6 +108,18 @@ public static class MuseumTourExperimentChecks
 
     public static void RunOriginal() => RunBatch("O");
 
+    public static void RunInEditor(string modes)
+    {
+        Require(!EditorApplication.isPlayingOrWillChangePlaymode && modes.Length > 0 &&
+            modes.All(mode => mode >= 'A' && mode <= 'F') && modes.Distinct().Count() == modes.Length,
+            "Use distinct A–F modes in an idle Editor.");
+        Directory.SetCurrentDirectory(Path.GetDirectoryName(Application.dataPath));
+        SessionState.SetString(ModeKey, modes);
+        SessionState.SetInt(IndexKey, 0);
+        StartMode();
+        EditorApplication.update += Update;
+    }
+
     private static void RunBatch(string modes)
     {
         if (!Application.isBatchMode)
@@ -599,6 +611,11 @@ public static class MuseumTourExperimentChecks
     {
         SessionState.SetInt(StageKey, (int)Stage.Idle);
         EditorApplication.update -= Update;
-        EditorApplication.Exit(code);
+        if (Application.isBatchMode)
+            EditorApplication.Exit(code);
+        else if (EditorApplication.isPlaying)
+            EditorApplication.ExitPlaymode();
+        else
+            EditorSceneManager.OpenScene(MuseumPath, OpenSceneMode.Single);
     }
 }

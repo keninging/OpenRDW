@@ -45,7 +45,8 @@ public static class MuseumTourKeyboardChecks
             EditorApplication.update += Update;
     }
 
-    public static void RunInEditor(string modes, string endpoint, string intent, string firstPoi, int budget)
+    public static void RunInEditor(string modes, string endpoint, string intent, string firstPoi, int budget,
+        string expectedGuidance = null)
     {
         Require(!EditorApplication.isPlayingOrWillChangePlaymode &&
             SessionState.GetInt(StageKey, 0) == (int)Stage.Idle, "Finish the active Play Mode check first.");
@@ -54,6 +55,8 @@ public static class MuseumTourKeyboardChecks
         SessionState.SetString(EditorArguments + "-openrdwKeyboardIntent", intent);
         SessionState.SetString(EditorArguments + "-openrdwKeyboardFirstPoi", firstPoi);
         SessionState.SetString(EditorArguments + "-openrdwKeyboardBudget", budget.ToString());
+        SessionState.SetString(EditorArguments + "-openrdwKeyboardExpect", expectedGuidance ??
+            (endpoint == null ? "fallback" : "response"));
         SessionState.SetString(EditorArguments + "-openrdwKeyboardFast", "true");
         StartChecks(modes);
     }
@@ -278,13 +281,21 @@ public static class MuseumTourKeyboardChecks
         if (Mode == TourExperimentMode.DualModel)
         {
             Require(requests.Length > 0 && requests.All(entry =>
-                entry.guidanceSchemaVersion == TourGuidanceSchema.DualModelVersion &&
+                entry.guidanceSchemaVersion == TourGuidanceSchema.OursVersion &&
                 entry.guidanceCandidates != null && entry.guidanceCandidates.Length > 0 &&
                 entry.guidanceCandidates.All(candidate => candidate.prediction?.motionModel == RDWMotionModelIds.KeyboardWaypoint) &&
                 entry.hasCurrentClearance && entry.currentClearanceMeters > 0f),
                 "Missing versioned predictions or valid physical clearance in Model 2 requests.");
             Require(events.Any(entry => entry.eventName == "guidance_" + expectation),
                 "The expected guidance " + expectation + " event is missing.");
+            var committed = events.Where(entry => entry.eventName == "segment_committed").ToArray();
+            var published = events.Where(entry => entry.eventName == "guidance_published").ToArray();
+            Require(published.Length == committed.Length && published.All(item =>
+                OursGuidance.IsValidText(item.semanticGuidance) && committed.Any(segment =>
+                    segment.segmentId == item.segmentId && segment.decisionId == item.decisionId &&
+                    segment.poi == item.nextPoiId && segment.selectedCandidateId == item.selectedCandidateId &&
+                    Array.IndexOf(events, segment) < Array.IndexOf(events, item))),
+                "Visitor guidance must publish exactly once after a matching committed segment.");
         }
         else
             Require(requests.Length == 0, "An A–E condition called Model 2.");

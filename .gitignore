@@ -27,4 +27,10 @@
 # OpenRDW 实验运行结果
 /OpenRDW/Experiment Results/
 /OpenRDW/docs/
+!/OpenRDW/docs/
+/OpenRDW/docs/*
+!/OpenRDW/docs/development/
+/OpenRDW/docs/development/*
+!/OpenRDW/docs/development/OURS_SYSTEM_ARCHITECTURE.md
+!/OpenRDW/docs/development/OURS_IMPLEMENTATION_ACCEPTANCE.md
 OpenRDW/tools/TourPlanner/__pycache__/

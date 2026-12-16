@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Ours v3 immutable route and semantic guidance request",
+  "$comment": "Server additionally validates route/POI/version relationships and scenario horizons.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "sessionId", "decisionId", "stateVersion", "reason", "semanticPlan", "state", "candidates", "context"],
+  "properties": {
+    "schemaVersion": {"const": "tour-guidance.v3"},
+    "sessionId": {"type": "string", "minLength": 1, "maxLength": 64},
+    "decisionId": {"type": "integer", "minimum": 1},
+    "stateVersion": {"type": "integer", "minimum": 0},
+    "reason": {"type": "string"},
+    "semanticPlan": {"$ref": "tour-guidance.request.schema.json#/properties/task"},
+    "state": {
+      "type": "object", "additionalProperties": false,
+      "required": ["motionMode", "motionModel", "coordinateFrames", "virtualPositionMeters", "virtualHeadingDegrees", "physicalPositionMeters", "physicalHeadingDegrees", "speedMetersPerSecond", "moving", "inReset", "resetJustEnded", "resetEventVersion", "clearanceMeters"],
+      "properties": {
+        "motionMode": {"enum": ["AutoPilot", "Keyboard", "HMD"]},
+        "motionModel": {"enum": ["autopilot.shadow.v1", "keyboard.waypoint.v1", "hmd.waypoint.v1"]},
+        "coordinateFrames": {"$ref": "tour-guidance.request.schema.json#/properties/state/properties/coordinateFrames"},
+        "virtualPositionMeters": {"$ref": "tour-guidance.request.schema.json#/$defs/position"},
+        "physicalPositionMeters": {"$ref": "tour-guidance.request.schema.json#/$defs/position"},
+        "virtualHeadingDegrees": {"type": "number"},
+        "physicalHeadingDegrees": {"type": "number"},
+        "speedMetersPerSecond": {"type": "number", "minimum": 0},
+        "moving": {"type": "boolean"}, "inReset": {"const": false},
+        "resetJustEnded": {"type": "boolean"},
+        "resetEventVersion": {"type": "integer", "minimum": 0},
+        "clearanceMeters": {"type": ["number", "null"], "minimum": 0}
+      }
+    },
+    "candidates": {
+      "type": "array", "minItems": 1, "maxItems": 120,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "nextPoiId", "name", "description", "reachable", "required", "visitOrder", "affordance", "prediction", "evaluation"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1, "maxLength": 160},
+          "nextPoiId": {"type": "string", "minLength": 1, "maxLength": 128},
+          "name": {"type": "string"}, "description": {"type": "string"},
+          "reachable": {"const": true}, "required": {"type": "boolean"},
+          "visitOrder": {"$ref": "#/$defs/idList"},
+          "affordance": {
+            "type": "object", "additionalProperties": false,
+            "required": ["routeLengthMeters", "estimatedTravelSeconds", "turnAngleDegrees"],
+            "properties": {
+              "routeLengthMeters": {"type": "number", "minimum": 0},
+              "estimatedTravelSeconds": {"type": "number", "minimum": 0},
+              "turnAngleDegrees": {"type": "number"}
+            }
+          },
+          "prediction": {"$ref": "#/$defs/risk"},
+          "evaluation": {
+            "type": "object", "additionalProperties": false,
+            "required": ["nextSegment", "remainingTour", "legacyResetCounts", "remainingRouteLengthMeters"],
+            "properties": {
+              "nextSegment": {"$ref": "#/$defs/risk"}, "remainingTour": {"$ref": "#/$defs/risk"},
+              "legacyResetCounts": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "integer", "minimum": 0}},
+              "remainingRouteLengthMeters": {"type": "number", "minimum": 0}
+            }
+          }
+        }
+      }
+    },
+    "context": {
+      "type": "object", "additionalProperties": false,
+      "required": ["planVersion", "originalIntent", "plan", "pois", "guidanceHistory", "predictionSettings", "feedback", "candidateSearch"],
+      "properties": {
+        "planVersion": {"type": "integer", "minimum": 1},
+        "originalIntent": {"type": "string", "minLength": 1, "maxLength": 1000},
+        "plan": {
+          "type": "object", "additionalProperties": false,
+          "required": ["theme", "selectedOptionalPoiIds", "visitOrder"],
+          "properties": {"theme": {"type": "string", "minLength": 1}, "selectedOptionalPoiIds": {"$ref": "#/$defs/idList"}, "visitOrder": {"$ref": "#/$defs/idList"}}
+        },
+        "pois": {
+          "type": "array", "minItems": 1, "maxItems": 64,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["id", "name", "description", "tags", "connectedPoiIds"],
+            "properties": {
+              "id": {"type": "string", "minLength": 1}, "name": {"type": "string"}, "description": {"type": "string"},
+              "tags": {"type": "array", "items": {"type": "string"}}, "connectedPoiIds": {"$ref": "#/$defs/idList"}
+            }
+          }
+        },
+        "guidanceHistory": {
+          "type": "array", "maxItems": 8,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["decisionId", "segmentId", "nextPoiId", "semanticGuidance"],
+            "properties": {
+              "decisionId": {"type": "integer", "minimum": 1}, "segmentId": {"type": "integer", "minimum": 1},
+              "nextPoiId": {"type": "string", "minLength": 1},
+              "semanticGuidance": {"type": "string", "minLength": 1, "maxLength": 1000, "pattern": "\\S"}
+            }
+          }
+        },
+        "predictionSettings": {
+          "type": "object", "additionalProperties": false,
+          "required": ["motionModel", "nominalSpeedMetersPerSecond", "nominalTurnDegreesPerSecond", "sampleCount", "randomSeed", "minimumSpeedMultiplier", "maximumSpeedMultiplier", "tailQuantile", "interpretation"],
+          "properties": {
+            "motionModel": {"type": "string", "minLength": 1},
+            "nominalSpeedMetersPerSecond": {"type": "number", "exclusiveMinimum": 0},
+            "nominalTurnDegreesPerSecond": {"type": "number", "exclusiveMinimum": 0},
+            "sampleCount": {"type": "integer", "minimum": 1, "maximum": 64}, "randomSeed": {"type": "integer"},
+            "minimumSpeedMultiplier": {"type": "number", "minimum": 0.9, "maximum": 1.1},
+            "maximumSpeedMultiplier": {"type": "number", "minimum": 0.9, "maximum": 1.1},
+            "tailQuantile": {"type": "number", "minimum": 0, "exclusiveMaximum": 1},
+            "interpretation": {"const": "configured_waypoint_scenarios_not_calibrated_human_probability"}
+          }
+        },
+        "feedback": {
+          "type": "object", "additionalProperties": false, "required": ["observations", "resetCountMae"],
+          "properties": {"observations": {"type": "integer", "minimum": 0}, "resetCountMae": {"type": ["number", "null"], "minimum": 0}}
+        },
+        "candidateSearch": {
+          "type": "object", "additionalProperties": false, "required": ["limit", "generated", "truncated"],
+          "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 120}, "generated": {"type": "integer", "minimum": 1}, "truncated": {"type": "boolean"}}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "idList": {"type": "array", "maxItems": 64, "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+    "risk": {
+      "type": "object", "additionalProperties": false,
+      "required": ["motionModel", "expectedResets", "resetProbability", "cvar", "minimumClearanceMeters", "estimatedSeconds"],
+      "properties": {
+        "motionModel": {"type": "string", "minLength": 1},
+        "expectedResets": {"type": "number", "minimum": 0},
+        "resetProbability": {"type": "number", "minimum": 0, "maximum": 1},
+        "cvar": {"type": "number", "minimum": 0},
+        "minimumClearanceMeters": {"type": "number", "minimum": 0},
+        "estimatedSeconds": {"type": "number", "minimum": 0}
+      }
+    }
+  }
+}

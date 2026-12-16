@@ -166,6 +166,13 @@ internal static class TourKeyboardGuidance
         if (selected == null)
             return false;
 
+        if (request.schemaVersion == TourGuidanceSchema.OursVersion &&
+            (response.nextPoiId != selected.nextPoiId || !OursGuidance.IsValidText(response.semanticGuidance)))
+        {
+            selected = null;
+            error = "The semantic guidance is missing or disagrees with the selected route.";
+            return false;
+        }
         if (TryValidateCandidateOrder(map, request, selected, walkingSpeed, out error))
             return true;
         selected = null;
@@ -176,7 +183,7 @@ internal static class TourKeyboardGuidance
         TourGuidanceCandidate candidate, float walkingSpeed, out string error)
     {
         error = "The guidance request or candidate is incomplete.";
-        bool dualModel = request?.schemaVersion == TourGuidanceSchema.DualModelVersion;
+        bool dualModel = TourGuidanceSchema.IsJoint(request?.schemaVersion);
         if (map == null || request?.task == null || candidate == null ||
             (!dualModel && request.schemaVersion != TourGuidanceSchema.Version) || request.state == null ||
             !IsValidState(request.state) || request.state.inReset || !IsFinite(walkingSpeed) || walkingSpeed <= 0f)

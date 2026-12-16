@@ -23,7 +23,7 @@ class MockModel(BaseHTTPRequestHandler):
 
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         request = json.loads(payload["messages"][-1]["content"])
-        if request.get("schemaVersion") in ("keyboard-guidance.v1", server.DUAL_GUIDANCE_VERSION):
+        if request.get("schemaVersion") in ("keyboard-guidance.v1", server.DUAL_GUIDANCE_VERSION, server.OURS_GUIDANCE_VERSION):
             task = request.get("semanticPlan", request.get("task"))
             if task["intent"] == "GuidanceProviderFailure":
                 self.send_error(503)
@@ -103,6 +103,14 @@ class MockModel(BaseHTTPRequestHandler):
             "stateVersion": request["stateVersion"],
             "selectedCandidateId": request["candidates"][0]["id"],
         }
+        if request["schemaVersion"] == server.OURS_GUIDANCE_VERSION:
+            selected = request["candidates"][0]
+            result["nextPoiId"] = selected["nextPoiId"]
+            result["semanticGuidance"] = "接下来前往“" + selected["name"] + "”展区。"
+            if intent == "GuidanceWrongPoi":
+                result["nextPoiId"] = "WRONG_POI"
+            elif intent == "GuidanceEmptyText":
+                result["semanticGuidance"] = ""
         if intent == "GuidanceInvalidCandidate":
             result["selectedCandidateId"] = "INVALID_MOCK_CANDIDATE"
         elif intent == "GuidanceStaleResponse":

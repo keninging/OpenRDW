@@ -254,7 +254,7 @@ public static class MuseumTourGuidanceChecks
             !map.TryGetRoute("START", "A", out _), "A disconnected node must invalidate the previous cache.");
     }
 
-    private static TourMap CreateMap(Transform parent)
+    internal static TourMap CreateMap(Transform parent)
     {
         Transform entrance = CreateAnchor(parent, "START", Vector3.zero);
         Transform a = CreateAnchor(parent, "A", new Vector3(0f, 0f, 2f));

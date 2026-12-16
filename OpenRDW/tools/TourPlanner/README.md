@@ -53,3 +53,31 @@ python -B tools/TourPlanner/mock_experiment_provider.py --port 8765
 在独立 Unity batch Editor 中用 `-executeMethod MuseumTourExperimentChecks.Run` 运行 AutoPilot A–E 和 Dual Model。复现历史科技展品实验时，通过 `-openrdwExperimentScene` 传入对应的旧场景路径。用 `-executeMethod MuseumTourKeyboardChecks.Run -openrdwKeyboardModes ABCDEF` 运行相同的 Keyboard 矩阵，用 `-executeMethod MuseumTourExperimentChecks.RunOriginal` 验证原场景。Keyboard 检查可用 `-openrdwKeyboardEndpoint`、`-openrdwKeyboardIntent` 和 `-openrdwKeyboardFirstPoi` 断言模型响应和预期首站。Play Mode 测试入口控制 Editor 退出，命令不添加 `-quit`。Edit Mode 检查入口包括 `MuseumTourPredictionChecks.Run`、`MuseumTourGuidanceChecks.Run` 和 `MuseumTourTelemetryChecks.Run`。
 
 `Experiment Results/<时间戳>/Tour-*.jsonl` 中的 `sessionId`、`decisionId`、`segmentId`、`guidanceRequestId` 和 `stateVersion` 可用于对照候选预测、模型选择、路线提交和分段反馈。运行 `python -B tools/TourPlanner/summarize_experiments.py "<实验目录>"` 汇总试次。评分 CSV 可传给 `--ratings`，表头为 `sessionId,semanticCoherence`，分数为 1 至 5。
+# Ours v3：路线决策与语义引导
+
+`tour-guidance.v3` 在 `/tour/guidance` 同时返回 `selectedCandidateId`、`nextPoiId` 和
+`semanticGuidance`。服务端填写 `modelSource`；模型不得声明来源。下一 POI 必须与 Unity
+提供的选中候选一致，文本不得为空，最多 1000 个 Unicode 码点。旧 v1/v2 仍兼容。
+
+请求新增完整语义上下文、最近已发布引导、计划版本、预测假设和分为 `nextSegment` /
+`remainingTour` 的评估。结构见 [请求 schema](tour-guidance.v3.request.schema.json) 和
+[响应 schema](tour-guidance.v3.response.schema.json)，系统实现及验收见
+[架构文档](../../docs/development/OURS_SYSTEM_ARCHITECTURE.md)。
+
+独立 HMD 入口：`Assets/OpenRDW/Scenes/MuseumTourOurs.unity`。等待网络时 HMD 持续追踪并执行
+Reset 检测，只有成功提交下一段之后才发布对应文本。原 `MuseumTour` 场景保持原配置。
+
+从 Unity 工程根目录运行本地模拟服务：
+
+```powershell
+python -B tools/TourPlanner/mock_experiment_provider.py --port 8766
+```
+
+将测试的 Planner Endpoint 设为 `http://127.0.0.1:8766/tour/plan`。意图
+`GuidanceWrongPoi`、`GuidanceEmptyText`、`GuidanceInvalidCandidate`、`GuidanceStaleResponse`、
+`GuidanceProviderFailure`、`GuidanceTimeout` 可用于异常检查。模拟服务用于验证通信和控制闭环，
+不能作为真实模型语义质量或 HMD 实机通过的证据。
+
+```powershell
+python -B -m unittest discover -s tools/TourPlanner -p test_server.py -v
+```

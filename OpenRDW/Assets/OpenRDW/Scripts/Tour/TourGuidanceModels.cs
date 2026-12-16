@@ -5,6 +5,8 @@ public static class TourGuidanceSchema
 {
     public const string Version = "keyboard-guidance.v1";
     public const string DualModelVersion = "tour-guidance.v2";
+    public const string OursVersion = "tour-guidance.v3";
+    public static bool IsJoint(string version) => version == DualModelVersion || version == OursVersion;
 }
 
 [Serializable]
@@ -72,6 +74,7 @@ public sealed class TourGuidanceCandidate
     public bool required;
     public string[] visitOrder = Array.Empty<string>();
     [JsonIgnore] public TourRouteRisk prediction;
+    [JsonIgnore] public OursPhysicalEvaluation evaluation;
 }
 
 [Serializable]
@@ -97,6 +100,7 @@ public sealed class TourGuidanceRequest
     public TourGuidanceState state;
     public TourGuidanceCandidate[] candidates = Array.Empty<TourGuidanceCandidate>();
     [JsonIgnore] internal TourRuntimeSnapshot runtime;
+    [JsonIgnore] public OursSemanticContext context;
 }
 
 [Serializable]
@@ -108,6 +112,8 @@ public sealed class TourGuidanceResponse
     public int stateVersion;
     public string selectedCandidateId;
     public string modelSource;
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public string nextPoiId;
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public string semanticGuidance;
 }
 
 [Serializable]
