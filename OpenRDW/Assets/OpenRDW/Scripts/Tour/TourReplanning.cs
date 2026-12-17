@@ -11,7 +11,7 @@ public static class TourReplanning
         out string error)
     {
         error = "The replan request requires a valid POI, task, remaining time and walking speed.";
-        if (map == null || request?.task?.requiredPoiIds == null ||
+        if (map == null || request?.task?.requiredPoiIds == null || request.task.pois == null ||
             !map.TryGetPoi(request.currentPoiId, out _) || !IsFinite(request.remainingTimeSeconds) ||
             request.remainingTimeSeconds < 0 || !IsFinite(speed) || speed <= 0)
             return false;
@@ -37,12 +37,9 @@ public static class TourReplanning
             return false;
 
         error = "The replan selects an optional exhibit that is required or already visited.";
-        foreach (var id in optional)
-        {
-            map.TryGetPoi(id, out var poi);
-            if (poi.required || visited.Contains(id))
-                return false;
-        }
+        if (required.Overlaps(optional) || visited.Overlaps(optional) ||
+            !optional.IsSubsetOf(Array.ConvertAll(request.task.pois, poi => poi.id)))
+            return false;
 
         error = "The replan must cover exactly the unvisited required and selected optional exhibits.";
         required.UnionWith(optional);

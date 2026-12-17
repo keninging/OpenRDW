@@ -14,7 +14,6 @@ public static class HttpTourPlanner
 {
     public const string DefaultEndpoint = "http://127.0.0.1:8765/tour/plan";
     public const int DefaultTimeoutSeconds = 65;
-    private const int MaximumRequestBytes = 32 * 1024;
     private const int MaximumReplanBytes = 32 * 1024;
     private const string JsonWhitespace = @"[ \t\r\n]*";
     private const string JsonString = @"""(?:[^""\\\x00-\x1f]|\\(?:[""\\/bfnrt]|u[0-9a-fA-F]{4}))*""";
@@ -42,8 +41,9 @@ public static class HttpTourPlanner
         RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
 
     public static IEnumerator Request(string endpoint, TourPlanRequest request, Action<TourPlan, string> onComplete,
-        CancellationToken cancellationToken = default, int timeoutSeconds = DefaultTimeoutSeconds) =>
-        RequestPlan(endpoint, request, onComplete, cancellationToken, timeoutSeconds, false);
+        CancellationToken cancellationToken = default, int timeoutSeconds = DefaultTimeoutSeconds,
+        Action<int> recordRequestBytes = null) =>
+        RequestPlan(endpoint, request, onComplete, cancellationToken, timeoutSeconds, false, recordRequestBytes);
 
     public static IEnumerator RequestReplan(string planEndpoint, TourReplanRequest request,
         Action<TourPlan, string> onComplete, CancellationToken cancellationToken = default,
@@ -57,7 +57,7 @@ public static class HttpTourPlanner
             yield break;
         }
 
-        yield return RequestPlan(endpoint, request, onComplete, cancellationToken, timeoutSeconds, true);
+        yield return RequestPlan(endpoint, request, onComplete, cancellationToken, timeoutSeconds, true, null);
     }
 
     public static IEnumerator RequestGuidance(string planEndpoint, TourGuidanceRequest request,
@@ -80,9 +80,10 @@ public static class HttpTourPlanner
 
         int requestTimeout = timeoutSeconds > 0 ? timeoutSeconds : DefaultTimeoutSeconds;
         byte[] payload = Encoding.UTF8.GetBytes(SerializeGuidance(request));
-        if (payload.Length > MaximumRequestBytes)
+        string sizeError = RequestSizeError("GUIDANCE", 256, payload.Length);
+        if (sizeError != null)
         {
-            onComplete(null, "The tour guidance request is too large.");
+            onComplete(null, sizeError);
             yield break;
         }
 
@@ -135,8 +136,40 @@ public static class HttpTourPlanner
         }
     }
 
+    internal static string SerializePlanRequest(TourPlanRequest task, TourReplanRequest replan = null)
+    {
+        var indices = task.pois.Select((poi, index) => (poi.id, index))
+            .ToDictionary(item => item.id, item => item.index, StringComparer.Ordinal);
+        var seconds = new float?[indices.Count + 1, indices.Count];
+        foreach (var edge in task.routes)
+        {
+            int row = edge.from == TourMap.EntranceId ? 0 : 1 + indices[edge.from];
+            seconds[row, indices[edge.to]] = edge.estimatedSeconds;
+        }
+        var graph = JObject.FromObject(new
+        {
+            graphFormat = "tour-matrix.v1", task.intent, task.timeBudgetSeconds, task.firstPoiId,
+            task.requiredPoiIds, pois = task.pois.Select(p => new { p.id, p.name, p.description, p.tags }),
+            travelSeconds = seconds
+        });
+        if (replan == null) return graph.ToString(Formatting.None);
+        var wire = JObject.FromObject(replan);
+        wire["task"] = graph;
+        return wire.ToString(Formatting.None);
+    }
+
+    private static string RequestSizeError(string role, int defaultKiB, int bytes)
+    {
+        string name = $"TOUR_{role}_MAX_KIB";
+        string configured = Environment.GetEnvironmentVariable(name);
+        int kib = defaultKiB;
+        if (configured != null && (!int.TryParse(configured, out kib) || kib < 1 || kib > 4096))
+            return $"{name} must be between 1 and 4096.";
+        return bytes > kib * 1024 ? $"{role} request is {bytes} bytes and exceeds the {kib} KiB limit." : null;
+    }
+
     private static IEnumerator RequestPlan(string endpoint, object request, Action<TourPlan, string> onComplete,
-        CancellationToken cancellationToken, int timeoutSeconds, bool replan)
+        CancellationToken cancellationToken, int timeoutSeconds, bool replan, Action<int> recordRequestBytes)
     {
         if (cancellationToken.IsCancellationRequested)
             yield break;
@@ -149,10 +182,14 @@ public static class HttpTourPlanner
         }
 
         int requestTimeout = timeoutSeconds > 0 ? timeoutSeconds : DefaultTimeoutSeconds;
-        var payload = Encoding.UTF8.GetBytes(replan ? JsonConvert.SerializeObject(request) : JsonUtility.ToJson(request));
-        if (payload.Length > MaximumRequestBytes)
+        var update = request as TourReplanRequest;
+        var payload = Encoding.UTF8.GetBytes(SerializePlanRequest(update?.task ?? (TourPlanRequest)request, update));
+        recordRequestBytes?.Invoke(payload.Length);
+        string sizeError = replan ? RequestSizeError("REPLAN", 192, payload.Length) :
+            RequestSizeError("PLAN", 128, payload.Length);
+        if (sizeError != null)
         {
-            onComplete(null, $"The tour request is {payload.Length} bytes and exceeds the 32 KiB limit.");
+            onComplete(null, sizeError);
             yield break;
         }
 
@@ -196,6 +233,8 @@ public static class HttpTourPlanner
                 {
                     string reply = bounded == null ? webRequest.downloadHandler.text : bounded.ReadText();
                     var plan = replan ? ParseReplan(reply) : ParseJson<TourPlan>(reply);
+                    if (plan != null)
+                        plan.ModelSource = Uri.UnescapeDataString(webRequest.GetResponseHeader("X-Tour-Model-Source") ?? "http");
                     string invalid = replan ? "The tour planner returned an invalid replan response." :
                         "The tour planner returned invalid JSON.";
                     onComplete(plan, plan == null ? invalid : null);

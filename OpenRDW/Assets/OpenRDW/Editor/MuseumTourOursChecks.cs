@@ -9,6 +9,39 @@ using UnityEngine;
 
 public static class MuseumTourOursChecks
 {
+    [MenuItem("Tools/OpenRDW/Check Full Museum POI Selection")]
+    public static void CheckFullMuseum()
+    {
+        var scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+        Require(!EditorApplication.isPlayingOrWillChangePlaymode &&
+            scene.path == "Assets/OpenRDW/Scenes/MuseumTour.unity", "Open MuseumTour in Edit Mode.");
+        var map = UnityEngine.Object.FindObjectOfType<TourMap>();
+        Require(map != null, "TourMap is missing.");
+        Require(map.TryLoad(out string error), error);
+        var task = map.CreateRequest("我想看山水图", 180, 1.4f);
+        Require(task.pois.Length == 24 && task.requiredPoiIds.Length == 0 && task.firstPoiId == "",
+            "Expected the open museum task with all 24 POIs.");
+        var wire = HttpTourPlanner.SerializePlanRequest(task);
+        var matrix = JObject.Parse(wire)["travelSeconds"];
+        var indices = task.pois.Select((poi, index) => (poi.id, index)).ToDictionary(x => x.id, x => x.index);
+        foreach (var edge in task.routes)
+        {
+            int row = edge.from == TourMap.EntranceId ? 0 : indices[edge.from] + 1;
+            Require((float)matrix[row][indices[edge.to]] == edge.estimatedSeconds, "Graph duration differs.");
+        }
+        int bytes = System.Text.Encoding.UTF8.GetByteCount(wire);
+        Require(bytes < 32 * 1024, "The full museum fixture no longer fits the original transport budget.");
+        var ids = task.pois.Take(5).Select(p => p.id).ToList();
+        var orders = OursRouteEvaluator.Build(map, TourMap.EntranceId, ids, null, 24, out var search);
+        Require(search.truncated && orders.Count == 24 && orders.Select(r => r.Order[0]).Distinct().Count() == 5 &&
+            orders.Select(r => string.Join(",", r.Order)).Distinct().Count() == 24 &&
+            orders.All(r => new HashSet<string>(r.Order).SetEquals(ids)), "Candidate truncation lost next-stop coverage.");
+        var pinned = OursRouteEvaluator.Build(map, TourMap.EntranceId, ids, ids[1], 24, out search);
+        Require(!search.truncated && pinned.Count == 24 && pinned.All(r => r.Order[0] == ids[1]),
+            "A fixed first stop must constrain every order.");
+        Debug.Log($"FULL_MUSEUM_POI_PASS pois={task.pois.Length} routes={task.routes.Length} bytes={bytes} nextStops=5");
+    }
+
     [MenuItem("Tools/OpenRDW/Check Ours Dual Output")]
     public static void Run()
     {

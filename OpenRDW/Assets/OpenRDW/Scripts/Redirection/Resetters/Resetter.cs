@@ -15,6 +15,8 @@ public abstract class Resetter : MonoBehaviour {
 
     public Transform instanceHUD;
 
+    public int LastHudRotateDir { get; private set; }
+
     private void Awake()
     {
         simulationManager = GetComponent<MovementManager>();        
@@ -89,24 +91,28 @@ public abstract class Resetter : MonoBehaviour {
     //initialize spin in place hint, rotateDir==1:rotate clockwise, otherwise, rotate counter clockwise
     public void SetHUD(int rotateDir)
     {
+        LastHudRotateDir = rotateDir;   // 总是记录，供 TourHmdHud 读取
+
+        bool isHmd = simulationManager?.generalManager?.movementController
+                     == GlobalConfiguration.MovementController.HMD;
+        if (!simulationManager.ifVisible || isHmd)
+            return;   // HMD 模式：TourHmdHud 自行处理，此处不创建 TextMesh
+
         if (prefabHUD == null)
             prefabHUD = Resources.Load<Transform>("Resetter HUD");
-        
-        if (simulationManager.ifVisible) {
-            instanceHUD = Instantiate(prefabHUD);
-            instanceHUD.parent = redirectionManager.headTransform;
-            instanceHUD.localPosition = instanceHUD.position;
-            instanceHUD.localRotation = instanceHUD.rotation;
+        instanceHUD = Instantiate(prefabHUD);
+        instanceHUD.SetParent(redirectionManager.headTransform, false);
+        instanceHUD.localPosition = new Vector3(0f, 0f, 1f);
+        instanceHUD.localRotation = Quaternion.identity;
 
-            //rotate clockwise
-            if (rotateDir == 1)
-            {
-                instanceHUD.GetComponent<TextMesh>().text = "Spin in Place\n→";
-            }
-            else
-            {
-                instanceHUD.GetComponent<TextMesh>().text = "Spin in Place\n←";
-            }
+        //rotate clockwise
+        if (rotateDir == 1)
+        {
+            instanceHUD.GetComponent<TextMesh>().text = "Spin in Place\n→";
+        }
+        else
+        {
+            instanceHUD.GetComponent<TextMesh>().text = "Spin in Place\n←";
         }
     }
 

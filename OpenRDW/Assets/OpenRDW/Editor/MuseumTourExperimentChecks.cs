@@ -20,6 +20,8 @@ public static class MuseumTourExperimentChecks
     private static int TightBudgetSeconds => legacyFixture ? 26 : 64;
     private const float TimeoutSeconds = 180;
     private static string OptionalPoiId => legacyFixture ? "HISTORY_01" : "227114";
+    internal static readonly string[] CrossHallRequired = { "227492", "227495" };
+    internal static readonly HashSet<string> CrossHallExhibits = new HashSet<string>(CrossHallRequired) { "227114" };
     private static bool legacyFixture;
     private static string[] requiredOrder;
     private static readonly TourExperimentMode[] ExperimentModes =
@@ -261,7 +263,9 @@ public static class MuseumTourExperimentChecks
         string mapError = null;
         Require(map != null && map.TryLoad(out mapError), "Museum route fixture failed to load: " + mapError);
         legacyFixture = map.FirstPoiId == "AI_01";
-        requiredOrder = map.CreateRequest(TourCoordinator.DefaultIntent, TourBudgetSeconds,
+        bool crossHall = !legacyFixture && !HasArgument("-openrdwFullMuseum") &&
+            (Argument("-openrdwExperimentScene") ?? MuseumPath) == MuseumPath;
+        requiredOrder = crossHall ? CrossHallRequired : map.CreateRequest(TourCoordinator.DefaultIntent, TourBudgetSeconds,
             configuration.translationSpeed).requiredPoiIds;
         string endpoint = Argument("-openrdwPlanEndpoint");
         bool exerciseSustainedRisk = HasArgument("-openrdwExerciseSustainedRisk");
@@ -280,7 +284,9 @@ public static class MuseumTourExperimentChecks
         }
         bool fromHttp = HasArgument("-openrdwUseInitialHttp");
         int budget = HasArgument("-openrdwExerciseTightBudget") ? TightBudgetSeconds : TourBudgetSeconds;
-        Require(coordinator.BeginTour(TourCoordinator.DefaultIntent, budget, fromHttp, ExperimentModes[Mode - 'A']),
+        Require(crossHall ? coordinator.BeginTour(TourCoordinator.DefaultIntent, budget, fromHttp,
+            ExperimentModes[Mode - 'A'], CrossHallExhibits, CrossHallRequired) :
+            coordinator.BeginTour(TourCoordinator.DefaultIntent, budget, fromHttp, ExperimentModes[Mode - 'A']),
             "The production coordinator rejected the start request.");
         resettingSegment = null;
         lastSegmentId = 0;

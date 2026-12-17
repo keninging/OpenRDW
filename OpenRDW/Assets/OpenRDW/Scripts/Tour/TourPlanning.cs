@@ -36,6 +36,7 @@ public sealed class NetworkTourPlanner : ITourPlanner
 {
     private readonly string endpoint;
     private readonly int timeoutSeconds;
+    public int RequestBytes { get; private set; }
 
     public NetworkTourPlanner(string endpoint, int timeoutSeconds = HttpTourPlanner.DefaultTimeoutSeconds)
     {
@@ -46,7 +47,8 @@ public sealed class NetworkTourPlanner : ITourPlanner
     public System.Collections.IEnumerator Request(TourPlanRequest request, Action<TourPlan, string> onComplete,
         CancellationToken cancellationToken)
     {
-        return HttpTourPlanner.Request(endpoint, request, onComplete, cancellationToken, timeoutSeconds);
+        return HttpTourPlanner.Request(endpoint, request, onComplete, cancellationToken, timeoutSeconds,
+            bytes => RequestBytes = bytes);
     }
 }
 
@@ -70,7 +72,7 @@ internal static class TourPlanning
         var expected = new HashSet<string>(request.requiredPoiIds, StringComparer.Ordinal);
         foreach (var id in plan.selectedOptionalPoiIds)
         {
-            if (!map.TryGetPoi(id, out var poi) || poi.required || !expected.Add(id))
+            if (!map.TryGetPoi(id, out _) || !Array.Exists(request.pois, poi => poi.id == id) || !expected.Add(id))
             {
                 error = "The plan has an invalid or duplicate optional POI.";
                 return false;

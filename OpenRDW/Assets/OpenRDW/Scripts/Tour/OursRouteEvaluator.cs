@@ -16,6 +16,9 @@ internal sealed class OursRouteEvaluation
     public readonly List<OursRouteOption> Options = new List<OursRouteOption>();
     public OursCandidateSearch Search;
     public string Failure;
+    public int RejectedByPrediction;
+    public int RejectedByBudget;
+    public bool DeadlineReached;
 }
 
 internal static class OursRouteEvaluator
@@ -25,15 +28,87 @@ internal static class OursRouteEvaluator
     {
         int limit = Mathf.Clamp(candidateLimit, 1, 120);
         var routes = new List<RDWRouteOptimizer.Route>();
-        bool complete = TourPlanning.VisitOrders(map, from, remaining, first, 8192, (order, segments) =>
+        var stats = new OursCandidateSearch { limit = limit };
+        search = stats;
+        var starts = remaining.Where(id => (string.IsNullOrEmpty(first) || id == first) &&
+            map.TryGetRoute(from, id, out _)).ToArray();
+        if (starts.Length == 0) return routes;
+
+        // Seed each possible next stop with its semantic suffix, then explore short legs first.
+        var neighbors = remaining.ToDictionary(id => id, id => remaining
+            .Where(target => map.TryGetRoute(id, target, out _))
+            .OrderBy(target => map.CachedRouteLength(id, target)).ToArray());
+        int nodesPerStart = 8192 / starts.Length;
+        var branches = starts.Select(id => OrdersStartingAt(id).GetEnumerator()).ToList();
+        try
         {
-            if (routes.Count == limit) return false;
-            routes.Add(new RDWRouteOptimizer.Route((string[])order.Clone(),
-                segments.Select(points => (IReadOnlyList<Vector2>)Array.AsReadOnly(points.ToArray())).ToArray()));
-            return true;
-        });
-        search = new OursCandidateSearch { limit = limit, generated = routes.Count, truncated = !complete };
+            while (branches.Count > 0)
+            {
+                for (int i = 0; i < branches.Count;)
+                {
+                    var branch = branches[i];
+                    if (!branch.MoveNext())
+                    {
+                        branch.Dispose();
+                        branches.RemoveAt(i);
+                        continue;
+                    }
+                    if (routes.Count == limit)
+                    {
+                        stats.truncated = true;
+                        return routes;
+                    }
+                    routes.Add(branch.Current);
+                    stats.generated++;
+                    i++;
+                }
+            }
+        }
+        finally { foreach (var branch in branches) branch.Dispose(); }
         return routes;
+
+        IEnumerable<RDWRouteOptimizer.Route> OrdersStartingAt(string next)
+        {
+            var order = new string[remaining.Count];
+            var used = new HashSet<string> { next };
+            var preferred = new[] { next }.Concat(remaining.Where(id => id != next)).ToArray();
+            var seed = Freeze(preferred);
+            if (seed != null) yield return seed;
+            int nodes = 0;
+            order[0] = next;
+            foreach (var candidate in Explore(1)) yield return candidate;
+
+            IEnumerable<RDWRouteOptimizer.Route> Explore(int depth)
+            {
+                if (++nodes > nodesPerStart) { stats.truncated = true; yield break; }
+                if (depth == order.Length)
+                {
+                    if (!order.SequenceEqual(preferred)) yield return Freeze(order);
+                    yield break;
+                }
+                foreach (string id in neighbors[order[depth - 1]])
+                {
+                    if (!used.Add(id)) continue;
+                    order[depth] = id;
+                    foreach (var candidate in Explore(depth + 1)) yield return candidate;
+                    used.Remove(id);
+                    if (nodes > nodesPerStart) yield break;
+                }
+            }
+        }
+
+        RDWRouteOptimizer.Route Freeze(string[] order)
+        {
+            var segments = new IReadOnlyList<Vector2>[order.Length];
+            string origin = from;
+            for (int i = 0; i < order.Length; i++)
+            {
+                if (!map.TryGetRoute(origin, order[i], out var points)) return null;
+                segments[i] = Array.AsReadOnly(points.ToArray());
+                origin = order[i];
+            }
+            return new RDWRouteOptimizer.Route((string[])order.Clone(), segments);
+        }
     }
 
     public static OursRouteEvaluation Evaluate(RDWSnapshot snapshot, List<RDWRouteOptimizer.Route> routes,
@@ -44,16 +119,15 @@ internal static class OursRouteEvaluator
         foreach (var route in routes)
         {
             if (token.IsCancellationRequested || Stopwatch.GetTimestamp() >= deadline)
-            {
-                result.Failure = "Ours route evaluation exceeded its deadline or was cancelled.";
-                result.Options.Clear();
-                return result;
-            }
+                break;
             var full = RDWRouteEvaluator.Predict(snapshot, route.Segments, settings, samples, token, deadline);
-            if (!full.Feasible || full.MaximumSimulatedSeconds > remainingSeconds) continue;
+            if (token.IsCancellationRequested || Stopwatch.GetTimestamp() >= deadline) break;
+            if (!full.Feasible) { result.RejectedByPrediction++; continue; }
+            if (full.MaximumSimulatedSeconds > remainingSeconds) { result.RejectedByBudget++; continue; }
             var next = route.Segments.Length == 1 ? full : RDWRouteEvaluator.Predict(snapshot,
                 new[] { route.Segments[0] }, settings, samples, token, deadline);
-            if (!next.Feasible) continue;
+            if (token.IsCancellationRequested || Stopwatch.GetTimestamp() >= deadline) break;
+            if (!next.Feasible) { result.RejectedByPrediction++; continue; }
             double cvar = RDWRouteOptimizer.CalculateCvar(full.Statistics.ResetCounts, quantile);
             result.Options.Add(new OursRouteOption
             {
@@ -65,13 +139,15 @@ internal static class OursRouteEvaluator
                 NextSegment = next
             });
         }
-        if (token.IsCancellationRequested || Stopwatch.GetTimestamp() >= deadline)
+        result.DeadlineReached = Stopwatch.GetTimestamp() >= deadline;
+        if (token.IsCancellationRequested)
         {
             result.Options.Clear();
-            result.Failure = "Ours route evaluation exceeded its deadline or was cancelled.";
+            result.Failure = "Ours route evaluation was cancelled.";
         }
         else if (result.Options.Count == 0)
-            result.Failure = "No remaining route passes the configured scenario and budget checks.";
+            result.Failure = result.DeadlineReached ? "No feasible route was evaluated before the deadline." :
+                "No remaining route passes the configured scenario and budget checks.";
         return result;
     }
 }

@@ -46,12 +46,13 @@ public static class MuseumTourKeyboardChecks
     }
 
     public static void RunInEditor(string modes, string endpoint, string intent, string firstPoi, int budget,
-        string expectedGuidance = null)
+        string expectedGuidance = null, bool fullMuseum = false)
     {
         Require(!EditorApplication.isPlayingOrWillChangePlaymode &&
             SessionState.GetInt(StageKey, 0) == (int)Stage.Idle, "Finish the active Play Mode check first.");
         Require(EditorSceneManager.GetActiveScene().path == MuseumPath, "Open MuseumTour before running the check.");
         SessionState.SetString(EditorArguments + "-openrdwKeyboardEndpoint", endpoint);
+        SessionState.SetString(EditorArguments + "-openrdwFullMuseum", fullMuseum ? "true" : "");
         SessionState.SetString(EditorArguments + "-openrdwKeyboardIntent", intent);
         SessionState.SetString(EditorArguments + "-openrdwKeyboardFirstPoi", firstPoi);
         SessionState.SetString(EditorArguments + "-openrdwKeyboardBudget", budget.ToString());
@@ -178,7 +179,9 @@ public static class MuseumTourKeyboardChecks
         if (endpoint == null || HasArgument("-openrdwKeyboardFast"))
             Time.captureFramerate = 60;
         KeyboardController.TestInput = ReadSyntheticKey;
-        Require(coordinator.BeginTour(intent, budget, endpoint != null, Mode),
+        Require(HasArgument("-openrdwFullMuseum") ? coordinator.BeginTour(intent, budget, endpoint != null, Mode) :
+            coordinator.BeginTour(intent, budget, endpoint != null, Mode,
+                MuseumTourExperimentChecks.CrossHallExhibits, MuseumTourExperimentChecks.CrossHallRequired),
             "The production Keyboard start request was rejected.");
         SessionState.SetInt(StageKey, (int)Stage.Running);
         nextRead = EditorApplication.timeSinceStartup;

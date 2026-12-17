@@ -71,8 +71,20 @@ public sealed partial class TourCoordinator
                 var snapshot = CaptureRuntime();
                 OursRouteEvaluation evaluation = null;
                 status = "Evaluating routes and physical affordance…";
+                var evaluationTimer = Stopwatch.StartNew();
                 yield return EvaluateOursRoutes(from, remaining, firstPoi, token, value => evaluation = value);
                 if (token.IsCancellationRequested || ended) yield break;
+                log.Write("route_search", step, decisionId + 1, segmentId, new TourSessionLog.Entry
+                {
+                    currentPoiId = from, planVersion = planVersion, stateVersion = snapshot.StateVersion,
+                    generatedRoutes = evaluation?.Search?.generated ?? 0,
+                    candidatesTruncated = evaluation?.Search?.truncated ?? false,
+                    candidateNextPoiCount = evaluation?.Options.Select(o => o.Candidate.Route.Order[0]).Distinct().Count() ?? 0,
+                    rejectedByBudget = evaluation?.RejectedByBudget ?? 0,
+                    rejectedByPrediction = evaluation?.RejectedByPrediction ?? 0,
+                    evaluationDeadlineReached = evaluation?.DeadlineReached ?? false,
+                    status = evaluation?.Failure, elapsedMilliseconds = evaluationTimer.Elapsed.TotalMilliseconds
+                });
                 if (!IsOursCurrent(snapshot, from))
                 {
                     waitForStability = localOnly;
@@ -86,10 +98,14 @@ public sealed partial class TourCoordinator
                         attemptedBudgetReplan = true;
                         TourPlan revised = null;
                         int version = stateVersion;
-                        yield return TryOursBudgetReplan(from, firstPoi, token, value => revised = value);
+                        yield return TryOursBudgetReplan(from, token, value => revised = value);
                         if (token.IsCancellationRequested || ended) yield break;
                         if (version != stateVersion) continue;
-                        if (revised != null) { AcceptOursPlan(revised); continue; }
+                        if (revised != null)
+                        {
+                            AcceptOursPlan(revised);
+                            continue;
+                        }
                     }
                     Abort(evaluation?.Failure ?? "No legal candidate is available.");
                     yield break;
@@ -104,6 +120,8 @@ public sealed partial class TourCoordinator
                 var entry = CreateGuidanceEntry(request, requestId, sessionUsesHttp && !localOnly ? "http" : "local");
                 entry.planVersion = context.PlanVersion;
                 entry.requestJson = context.WireJson;
+                entry.requestBytes = System.Text.Encoding.UTF8.GetByteCount(context.WireJson);
+                entry.candidateNextPoiCount = request.candidates.Select(item => item.nextPoiId).Distinct().Count();
                 entry.candidatesTruncated = evaluation.Search.truncated;
                 log.Write("guidance_request", step, request.decisionId, segmentId, entry);
                 var timer = Stopwatch.StartNew();
@@ -170,6 +188,8 @@ public sealed partial class TourCoordinator
                     }, modelAccepted ? null : failure, timer.Elapsed.TotalMilliseconds);
                 if (!Commit(from, selected.nextPoiId, selectedOption.NextSegment.Statistics,
                     selected.id, source, context.NextSegment(selected.id))) yield break;
+                routeModelSource = source;
+                routeFallbackReason = modelAccepted ? null : failure;
                 // Preserve Model 1's task and record the chosen remaining route preference.
                 oursPreferredOrder = (string[])selected.visitOrder.Clone();
                 PublishOursGuidance(selected, text, source, requestId);
@@ -195,11 +215,12 @@ public sealed partial class TourCoordinator
         log.Write("plan_accepted", step, decisionId + 1, segmentId, new TourSessionLog.Entry
         {
             planVersion = planVersion, stateVersion = stateVersion, theme = plan.theme,
-            order = plan.visitOrder, requiredPoiIds = RequiredIds.ToArray(), modelSource = "model1"
+            order = plan.visitOrder, requiredPoiIds = RequiredIds.ToArray(), modelSource = plan.ModelSource,
+            selectedOptionalPoiIds = plan.selectedOptionalPoiIds
         });
     }
 
-    private IEnumerator TryOursBudgetReplan(string from, string firstPoi, CancellationToken token,
+    private IEnumerator TryOursBudgetReplan(string from, CancellationToken token,
         Action<TourPlan> complete)
     {
         if (from != TourMap.EntranceId)
@@ -213,7 +234,6 @@ public sealed partial class TourCoordinator
         request.intent = revisedIntent ?? request.intent;
         request.timeBudgetSeconds = Mathf.FloorToInt(RemainingBudget);
         request.requiredPoiIds = RequiredIds.ToArray();
-        request.firstPoiId = firstPoi ?? request.firstPoiId;
         if (request.timeBudgetSeconds <= 0) yield break;
         TourPlan response = null;
         string error = null;
@@ -228,7 +248,7 @@ public sealed partial class TourCoordinator
         {
             reason = "no_feasible_candidate", feasible = accepted, semanticValidated = accepted,
             stateVersion = version, planVersion = planVersion, status = error,
-            order = response?.visitOrder, modelSource = "model1", motionModel = MotionModelId
+            order = response?.visitOrder, modelSource = response?.ModelSource, motionModel = MotionModelId
         });
         if (accepted) complete(response);
     }
@@ -275,6 +295,7 @@ public sealed partial class TourCoordinator
         OursRouteEvaluation evaluation, string reason)
     {
         var required = new HashSet<string>(RequiredIds, StringComparer.Ordinal);
+        var destinations = new HashSet<string>(remaining, StringComparer.Ordinal);
         var segments = new Dictionary<string, Vector2[]>();
         var candidates = evaluation.Options.Select((option, index) =>
         {
@@ -311,7 +332,9 @@ public sealed partial class TourCoordinator
                 requiredPoiIds = RequiredIds.ToArray(), visitedPoiIds = arrivalOrder.ToArray(),
                 remainingPoiIds = remaining.ToArray(), timeBudgetSeconds = planRequest.timeBudgetSeconds,
                 remainingTimeSeconds = RemainingBudget,
-                allowedTransitions = planRequest.routes.Select(route => new TourGuidanceTransition { from = route.from, to = route.to }).ToArray()
+                allowedTransitions = planRequest.routes
+                    .Where(route => (route.from == from || destinations.Contains(route.from)) && destinations.Contains(route.to))
+                    .Select(route => new TourGuidanceTransition { from = route.from, to = route.to }).ToArray()
             },
             context = new OursSemanticContext
             {

@@ -44,7 +44,7 @@ Model 1 决定任务集合与语义顺序；Model 2 在该任务的合法完整�
 
 ### 2.2 候选与评估
 
-`OursRouteEvaluator` 复用 TourPlanning.VisitOrders 和 TourMap，复制候选全部 waypoint。默认最多 24 个候选，搜索最多 8192 个节点，记录 generated / limit / truncated；不声称全局最优。不同完整顺序可拥有相同下一 POI，候选 ID 在一次决策内唯一。
+`OursRouteEvaluator` 按可达下一 POI 分组，先尝试每组的语义后缀，再按较短的有向路段优先搜索，并轮流取各组的完整顺序。默认最多保留 24 条，8192 个 DFS 节点的预算均分给各组。固定首站只启用对应分支。每条候选复制全部 waypoint，经过完整 RDW 预测和剩余时间筛选后再提交 Model 2。日志记录候选数量、截断、可行下一站数和淘汰原因。
 
 每条候选使用同一冻结状态、种子与采样配置，复用 RDWRouteEvaluator。先评估完整剩余路线，再评估下一段；完整路线超预算或任一评估失败的候选不能进入 Model 2。后台计算只使用值快照及路线副本，不读取实时 Unity Transform。
 
@@ -89,7 +89,7 @@ Model 1 决定任务集合与语义顺序；Model 2 在该任务的合法完整�
 
 provider 只返回前 7 项；服务端根据真实配置填写 modelSource，拒绝模型伪造来源。nextPoiId 必须等于本地候选对应下一 POI。文本为非空纯文本，最多 1000 个 Unicode 码点；拒绝控制字符（换行/制表除外）、非法 Unicode、额外字段、重复字段和非标准 JSON。
 
-请求大小保持现有 32 KiB 限制，超限进入有记录的本地回退；大规模 POI 场景需要另行设计上下文压缩，不静默丢失任务。
+Model 1 以 POI 数组索引编码有向耗时矩阵，Model 2 接收当前决策相关的有向边和展品描述。plan、replan、guidance 的 UTF-8 上限默认分别为 128、192、256 KiB。服务端在 HTTP 响应头标记语义模型来源，Unity 在会话日志及研究员面板展示语义与路线来源。启用严格初始规划时，HTTP 规划失败写入拒绝记录并结束该启动请求。
 
 `OursDecisionContext` 独占序列化的上下文、预测与位姿副本和下一段 waypoint 副本。返回给 HTTP 或校验的对象都是副本。响应到达时重新采集实时状态，不能覆盖原始请求中的预算和位姿；原始 wire JSON 写入日志。
 

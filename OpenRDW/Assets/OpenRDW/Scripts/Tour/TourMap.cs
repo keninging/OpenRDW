@@ -200,6 +200,8 @@ public sealed class TourMap : MonoBehaviour
         return waypoints != null;
     }
 
+    internal double CachedRouteLength(string from, string to) => routes[(from, to)].Length;
+
     public float GetRouteLength(string from, IReadOnlyList<Vector2> waypoints)
     {
         var last = from == EntranceId ? EntrancePosition : Utilities.FlattenedPos2D(pois[from].anchor.position);
@@ -213,21 +215,22 @@ public sealed class TourMap : MonoBehaviour
         return (float)length;
     }
 
-    public TourPlanRequest CreateRequest(string intent, int budgetSeconds, float speed)
+    public TourPlanRequest CreateRequest(string intent, int budgetSeconds, float speed,
+        ISet<string> includedIds = null)
     {
         var descriptors = new List<TourPoiDescriptor>(pois.Count);
         var required = new List<string>();
         var routeDescriptors = new List<TourRouteDescriptor>(routes.Count);
         foreach (var poi in exhibits)
         {
-            if (!pois.ContainsKey(poi.id))
+            if (!pois.ContainsKey(poi.id) || (includedIds != null && !includedIds.Contains(poi.id)))
                 continue;
 
             AddRoute(EntranceId, poi.id);
             var neighbors = new List<string>();
             foreach (var other in exhibits)
             {
-                if (AddRoute(poi.id, other.id))
+                if ((includedIds == null || includedIds.Contains(other.id)) && AddRoute(poi.id, other.id))
                     neighbors.Add(other.id);
             }
 

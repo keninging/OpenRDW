@@ -4,17 +4,21 @@
 
 ## 移动模式与对照策略
 
-- **Keyboard** 使用 WASD 和方向键。MuseumTour 默认使用 Keyboard、Unity 实时钟和 **A Fixed**，并勾选 **Use LLM service**。
+- **Keyboard** 使用 WASD 和方向键。MuseumTour 默认使用 Keyboard、Unity 实时钟和 **Dual Model**，并勾选 **Use LLM service**。
 - **AutoPilot** 使用固定步长。切换到 AutoPilot 时，在 `GlobalConfiguration` 启用 **Use Simulation Time**。
 - **HMD** 使用既有 SteamVR 入口。当前自动验收使用模拟位姿，真实头显、人工行走和人体行为校准留待设备接入阶段。
 
 三个移动模式共用 A Fixed、B Legacy、C Expected、D CVaR、E Full 和 Dual Model。A 固定访问顺序，B 沿用三速度探查，C 按期望 Reset 排序，D 引入 CVaR，E 增加语义重规划、Reset 后风险刷新和有界采样自适应。A–E 运行期间 Model 2 关闭。旧 `experimentMode` 序列化值 0–4 保持 A–E 映射，旧 Keyboard Guidance 的值 5 迁移为 Dual Model。
 
-## C、D 厅样板路网
+## 全馆导览与跨厅回归任务
 
-`Tour Anchors/Road Nodes` 包含通道、展厅门口和转角节点，展品继续引用原观察点。当前候选是单柄陶壶 `227114`、唐代陶盘 `227495` 和唐三彩骆驼 `227492`。陶盘和骆驼设为必访，方便在两种首站下复验跨厅流程。陶壶可作为首站，选中时由模型在 `selectedOptionalPoiIds` 中返回。其余观察点在 `TourMap` 中标记为 Deferred。
+MuseumTour 提供 24 个展品观察点，使用烘焙 NavMesh 查询入口到展品、展品间的有向路径。全馆导览的首站和必访列表默认为空。Model 1 根据访客意图和时间选出本次访问子集。研究任务可在 TourCoordinator 的 **Task Required Poi Ids** 增加必访展品；运行期间可用 `RequestIntentUpdate` 增加显式必访项。
 
-地图加载后用 Dijkstra 计算虚拟 XZ 平面上的最短折线，并缓存入口到展品及展品间的有向路线。模型 1 的连通性和预计步行时间、绿色引导路点、RDW 预测共用该缓存。空 `firstPoiId` 允许模型按意图选择入口可达的首站，固定首站实验沿用已配置的 ID。模型请求受 32 KiB UTF-8 大小限制。当前三件展品的实际 Unity 请求约 1.5 KiB。用现有 24 件展品的目录数据、576 条有向路线和占位耗时序列化得到 41,384 字节，开放前需缩减请求体并用全馆实际路网复测。
+AutoPilot 和 Keyboard 的 MuseumTour 回归入口默认只向规划器提供陶壶、骆驼和陶盘，并要求访问后两件。批处理可加 `-openrdwFullMuseum` 使用场景的全馆任务。
+
+Model 1 初始请求及重规划嵌套的 task 使用 `graphFormat=tour-matrix.v1`。展品顺序决定 `travelSeconds` 的列，首行表示入口，此后的行依次表示各展品；空值表示无有向路线。Python 同时接受已有的 routes 格式。更新 Unity 后需重新启动本地 Python 服务以加载矩阵协议。在 Unity 与 Python 进程启动前，可分别设置 `TOUR_PLAN_MAX_KIB`、`TOUR_REPLAN_MAX_KIB`、`TOUR_GUIDANCE_MAX_KIB`，两端默认依次为 128、192、256 KiB。响应大小限制单独管理。
+
+Dual Model 的首站建议和后续顺序均由 Model 1 提供。Unity 先为不同可达下一站保留完整语义后缀，再轮流补充各下一站的顺序，短路径优先。配置了固定首站时只搜索该分支。每条入选路线仍须满足完整剩余任务的物理预测与时间预算。
 
 ## 双模型与风险预测
 
@@ -37,6 +41,8 @@ python -B tools/TourPlanner/server.py --port 8765
 ```
 
 在 Unity 中勾选 **Use LLM service**，使用默认计划地址 `http://127.0.0.1:8765/tour/plan`。关闭此选项时，双模型使用本地语义计划和可行路线回退。E 的动态语义更新仍可在 POI 决策点调用语义后端。
+
+面板分别显示当前语义计划与路线选择的来源。要让初始 HTTP 规划失败的试次停止，勾选 **Require Http Semantic Plan**。核对 `plan` 事件中的 `modelSource`、`fallbackReason`、`requestBytes`、`availablePoiCount`、`selectedOptionalPoiIds` 和 `order`；Mock 会标记为 `127.0.0.1/local-mock`。被拒绝的启动请求可查 `plan_rejected`。每次双模型决策的 `route_search` 记录生成数、通过筛选的不同下一站数、预算及预测淘汰数、截断与耗时。
 
 - `POST /tour/plan` 和 `POST /tour/replan` 由 Model 1 处理，返回 `theme`、`selectedOptionalPoiIds` 和 `visitOrder`。双模型语义更新附带 `context`。后端校验模型回传的会话、决策和状态版本后返回计划。
 - `POST /tour/guidance` 由 Model 2 处理。Unity 发送 `tour-guidance.v2`，包含 `semanticPlan`、带坐标系和模型标识的 `state`，以及包含完整 `visitOrder`、`affordance` 和 `prediction` 的 `candidates`。模型只提交选择及原请求版本。服务校验后附加 `modelSource`。端点也接受旧版 `keyboard-guidance.v1`。
@@ -64,8 +70,7 @@ python -B tools/TourPlanner/mock_experiment_provider.py --port 8765
 [响应 schema](tour-guidance.v3.response.schema.json)，系统实现及验收见
 [架构文档](../../docs/development/OURS_SYSTEM_ARCHITECTURE.md)。
 
-独立 HMD 入口：`Assets/OpenRDW/Scenes/MuseumTourOurs.unity`。等待网络时 HMD 持续追踪并执行
-Reset 检测，只有成功提交下一段之后才发布对应文本。原 `MuseumTour` 场景保持原配置。
+全馆 HMD 导览使用 `Assets/OpenRDW/Scenes/MuseumTour.unity`，选择 HMD 和 Dual Model。等待网络时 HMD 持续追踪并执行 Reset 检测，成功提交下一段后发布对应文本。
 
 从 Unity 工程根目录运行本地模拟服务：
 

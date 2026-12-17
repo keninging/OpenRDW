@@ -324,6 +324,43 @@ class TourPlannerIntegrationTests(unittest.TestCase):
         self.assertEqual(payload["messages"][0]["content"], server.SYSTEM_PROMPT)
         self.assertEqual(json.loads(payload["messages"][1]["content"]), request)
 
+    def test_matrix_graph_preserves_direction_budget_and_empty_required_set(self):
+        task = {
+            "graphFormat": "tour-matrix.v1", "intent": "山水", "timeBudgetSeconds": 7,
+            "firstPoiId": "", "requiredPoiIds": [], "pois": [{"id": "mirror"}, {"id": "painting"}],
+            "travelSeconds": [[2, 3], [None, 4], [None, None]],
+        }
+        plan = model_plan("painting", optional=("painting",))
+        self.provider.reply = (200, json.dumps(plan), 0)
+        self.assertEqual(self.post("/tour/plan", task), (200, plan))
+        self.assertEqual(json.loads(self.provider.last_request[1]["messages"][1]["content"]), task)
+        update = dict(replan_request(), task=task, currentPoiId="mirror", visitedPoiIds=["mirror"],
+                      remainingRequiredPoiIds=[], currentVisitOrder=["painting"], remainingTimeSeconds=4,
+                      candidateRisks=[], userRequestedPoiIds=["painting"])
+        self.assertEqual(self.post("/tour/replan", update), (200, plan))
+        self.assertEqual(self.post("/tour/replan", dict(update, remainingTimeSeconds=3))[0], 502)
+        reverse = model_plan("painting", "mirror", optional=("mirror", "painting"))
+        self.provider.reply = (200, json.dumps(reverse), 0)
+        self.assertEqual(self.post("/tour/plan", task)[0], 502)
+        for matrix in ([[1, 2]], [[1, 2], [0, 4], [None, None]], [[1, 2], [None, True], [None, None]]):
+            self.assertEqual(self.post("/tour/plan", dict(task, travelSeconds=matrix))[0], 400)
+
+    def test_full_catalog_request_capacity_and_provider_identity(self):
+        task = initial_request()
+        task["pois"][0]["description"] = "museum " * 6000
+        plan = model_plan(*REQUIRED)
+        self.provider.reply = (200, json.dumps(plan), 0)
+        connection = HTTPConnection("127.0.0.1", self.service.server_port, timeout=4)
+        try:
+            connection.request("POST", "/tour/plan", json.dumps(task), {"Content-Type": "application/json"})
+            reply = connection.getresponse()
+            self.assertEqual((reply.status, json.loads(reply.read())), (200, plan))
+            self.assertEqual(reply.getheader("X-Tour-Model-Source"), "127.0.0.1/mock-model")
+        finally:
+            connection.close()
+        task["pois"][0]["description"] = "x" * server.request_limit_bytes("/tour/plan")
+        self.assertEqual(self.post("/tour/plan", task)[0], 413)
+
     def test_replan_endpoint_accepts_requested_optional_and_forwards_risk(self):
         request = replan_request()
         status, plan = self.post("/tour/replan", request)

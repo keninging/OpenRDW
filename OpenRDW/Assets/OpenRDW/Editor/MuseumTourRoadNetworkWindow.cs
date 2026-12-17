@@ -128,7 +128,7 @@ public sealed class MuseumTourRoadNetworkWindow : EditorWindow
         scroll = EditorGUILayout.BeginScrollView(scroll);
         EditorGUILayout.HelpBox(preview.Summary, preview.CanApply ? MessageType.Info : MessageType.Warning);
         if (preview.DeferredCount > 0)
-            EditorGUILayout.HelpBox($"应用会启用 {preview.DeferredCount} 件延期展品。全馆模型请求仍需单独核对 32 KiB 限制。", MessageType.Info);
+            EditorGUILayout.HelpBox($"应用会启用 {preview.DeferredCount} 件延期展品。", MessageType.Info);
         foreach (string message in preview.Errors)
             EditorGUILayout.HelpBox(message, MessageType.Error);
         foreach (string message in preview.Notes)

@@ -57,7 +57,7 @@ class MockModel(BaseHTTPRequestHandler):
                 intent = request["intent"]
                 first = next((poi["id"] for poi in request["pois"]
                               if poi["name"] in intent or poi["id"] in intent), None)
-                durations = {(route["from"], route["to"]): route["estimatedSeconds"] for route in request["routes"]}
+                durations = {(route["from"], route["to"]): route["estimatedSeconds"] for route in server.task_routes(request)}
                 if first is None:
                     first = min(required or [target for origin, target in durations if origin == "START"],
                                 key=lambda poi: (durations.get(("START", poi), float("inf")), poi))

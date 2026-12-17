@@ -904,6 +904,7 @@ GameObject:
   - component: {fileID: 232048510}
   - component: {fileID: 226041974}
   - component: {fileID: 226041973}
+  - component: {fileID: 232108113}
   m_Layer: 0
   m_Name: Redirected Avatar
   m_TagString: Untagged
@@ -1041,7 +1042,7 @@ GameObject:
   - component: {fileID: 226281888}
   - component: {fileID: 222946978}
   - component: {fileID: 223917734}
-  m_Layer: 0
+  m_Layer: 31
   m_Name: Plane
   m_TagString: Untagged
   m_Icon: {fileID: 0}
@@ -1683,6 +1684,31 @@ MonoBehaviour:
   ifJustEndReset: 0
   redirectionTime: 0
   walkDist: 0
+--- !u!114 &232108113
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 226041972}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: ad4017ef1fffad94fb7cc45ea5c27d31, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  coordinator: {fileID: 701036177}
+  configuration: {fileID: 226199562}
+  primaryExhibitionController: {fileID: 8375240888719630268}
+  exhibitionCatalogJson: {fileID: 4900000, guid: 8c965db83f104d53a2b4037914e9a9ce,
+    type: 3}
+  showDirectionArrow: 1
+  poiExhibits:
+  - poiId: 227114
+    controller: {fileID: 7436478155011842413}
+  - poiId: 227492
+    controller: {fileID: 8375240888719630268}
+  - poiId: 227495
+    controller: {fileID: 6326204187626389975}
 --- !u!114 &232158608
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -2138,6 +2164,18 @@ MeshFilter:
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 279830325}
   m_Mesh: {fileID: 4300000, guid: 2638ac6882facd647aca716f719310e9, type: 2}
+--- !u!134 &291349468
+PhysicMaterial:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_Name: 
+  dynamicFriction: 0.6
+  staticFriction: 0.6
+  bounciness: 0
+  frictionCombine: 0
+  bounceCombine: 0
 --- !u!1 &309637188
 GameObject:
   m_ObjectHideFlags: 0
@@ -3236,7 +3274,7 @@ MonoBehaviour:
   showControls: 1
   optimizeAtPoi: 1
   useHttpPlanner: 1
-  decisionMode: 0
+  decisionMode: 5
   manualWaypointArrivalRadius: 0.3
   hmdScenarioWalkingSpeed: 1.2
   hmdScenarioTurnSpeed: 90
@@ -3287,7 +3325,7 @@ MonoBehaviour:
     - "\u65E5\u5E38\u5668\u7269"
     anchor: {fileID: 1816917391}
     required: 0
-    deferred: 1
+    deferred: 0
   - id: 371107
     displayName: "\u516B\u89D2\u94DC\u955C"
     description: "\u516B\u89D2\u9020\u578B\u6539\u53D8\u4E86\u5706\u5F62\u94DC\u955C\u7684\u89C2\u770B\u8282\u594F\uFF0C\u5C55\u73B0\u5510\u4EE3\u5668\u7269\u5BF9\u51E0\u4F55\u8F6E\u5ED3\u7684\u63A2\u7D22\u3002"
@@ -3298,7 +3336,7 @@ MonoBehaviour:
     - "\u5668\u7269\u9020\u578B"
     anchor: {fileID: 1946329095}
     required: 0
-    deferred: 1
+    deferred: 0
   - id: 232993
     displayName: "\u517D\u94AE\u94DC\u5370"
     description: "\u5370\u7AE0\u4EE5\u5C0F\u578B\u4F53\u91CF\u627F\u8F7D\u8EAB\u4EFD\u3001\u6743\u529B\u4E0E\u6587\u4E66\u79E9\u5E8F\uFF0C\u662F\u7406\u89E3\u5510\u4EE3\u5236\u5EA6\u751F\u6D3B\u7684\u5A92\u4ECB\u3002"
@@ -3309,7 +3347,7 @@ MonoBehaviour:
     - "\u8EAB\u4EFD"
     anchor: {fileID: 73752165}
     required: 0
-    deferred: 1
+    deferred: 0
   - id: 230334
     displayName: "\u5510\u4EE3\u77F3\u523B"
     description: "\u77F3\u523B\u4EE5\u8010\u4E45\u6750\u6599\u4FDD\u5B58\u6587\u5B57\u3001\u7A7A\u95F4\u4E0E\u7EAA\u5FF5\u4FE1\u606F\uFF0C\u6210\u4E3A\u91CD\u5EFA\u5386\u53F2\u73B0\u573A\u7684\u91CD\u8981\u8BC1\u636E\u3002"
@@ -3320,7 +3358,7 @@ MonoBehaviour:
     - "\u5386\u53F2\u8BC1\u636E"
     anchor: {fileID: 707613505}
     required: 0
-    deferred: 1
+    deferred: 0
   - id: 230949
     displayName: "\u4F5B\u6559\u9020\u50CF\u7891"
     description: "\u62F1\u5F62\u9020\u50CF\u7891\u628A\u4EBA\u7269\u3001\u5EFA\u7B51\u548C\u88C5\u9970\u7EC4\u5408\u6210\u4E00\u5957\u53EF\u9605\u8BFB\u7684\u5B97\u6559\u56FE\u50CF\u7A7A\u95F4\u3002"
@@ -3331,7 +3369,7 @@ MonoBehaviour:
     - "\u4FE1\u4EF0"
     anchor: {fileID: 276896259}
     required: 0
-    deferred: 1
+    deferred: 0
   - id: 233918
     displayName: "\u4EBA\u7269\u9020\u50CF\u7891"
     description: "\u72ED\u957F\u7891\u9762\u4E0A\u7684\u7AD9\u7ACB\u4EBA\u7269\uFF0C\u4EE5\u7B80\u5316\u8F6E\u5ED3\u4F20\u8FBE\u5E84\u91CD\u3001\u606D\u656C\u7684\u8EAB\u4F53\u59FF\u6001\u3002"
@@ -3342,7 +3380,7 @@ MonoBehaviour:
     - "\u8EAB\u4F53"
     anchor: {fileID: 245354760}
     required: 0
-    deferred: 1
+    deferred: 0
   - id: 233915
     displayName: "\u745E\u517D\u7EB9\u9970\u7816"
     description: "\u52A8\u7269\u5F62\u8C61\u88AB\u538B\u7F29\u8FDB\u65B9\u5F62\u7816\u9762\uFF0C\u5F62\u6210\u517C\u5177\u5B88\u62A4\u3001\u5409\u7965\u4E0E\u88C5\u9970\u610F\u5473\u7684\u56FE\u50CF\u3002"
@@ -3353,7 +3391,7 @@ MonoBehaviour:
     - "\u5409\u7965"
     anchor: {fileID: 1053951648}
     required: 0
-    deferred: 1
+    deferred: 0
   - id: 230163
     displayName: "\u53CC\u8033\u7389\u5668"
     description: "\u6E29\u6DA6\u6750\u8D28\u3001\u5BF9\u79F0\u53CC\u8033\u4E0E\u9971\u6EE1\u5668\u8EAB\uFF0C\u5171\u540C\u8868\u73B0\u7389\u5668\u5728\u793C\u4EEA\u548C\u8D4F\u73A9\u4E2D\u7684\u4EF7\u503C\u3002"
@@ -3364,7 +3402,7 @@ MonoBehaviour:
     - "\u793C\u4EEA"
     anchor: {fileID: 1262363920}
     required: 0
-    deferred: 1
+    deferred: 0
   - id: 227492
     displayName: "\u5510\u4E09\u5F69\u9A86\u9A7C"
     description: "\u6602\u9996\u800C\u7ACB\u7684\u53CC\u5CF0\u9A86\u9A7C\uFF0C\u4EE5\u9676\u5851\u4E0E\u4F4E\u6E29\u94C5\u91C9\u5C55\u73B0\u5510\u4EE3\u793E\u4F1A\u5BF9\u4E1D\u8DEF\u884C\u65C5\u7684\u60F3\u8C61\u3002"
@@ -3375,7 +3413,7 @@ MonoBehaviour:
     - "\u4E1D\u7EF8\u4E4B\u8DEF"
     - "\u4F4E\u6E29\u94C5\u91C9"
     anchor: {fileID: 1062484621}
-    required: 1
+    required: 0
     deferred: 0
   - id: 371131
     displayName: "\u978D\u9A6C\u9676\u5851"
@@ -3387,7 +3425,7 @@ MonoBehaviour:
     - "\u4EA4\u901A"
     anchor: {fileID: 39212400}
     required: 0
-    deferred: 1
+    deferred: 0
   - id: 233437
     displayName: "\u5F69\u7ED8\u9676\u9A6C"
     description: "\u53E6\u4E00\u5339\u9676\u9A6C\u4EE5\u5B8C\u6574\u4FA7\u9762\u5448\u73B0\u4F53\u6001\u4E0E\u978D\u5177\uFF0C\u4E0E\u4F4E\u9996\u884C\u8FDB\u59FF\u6001\u5F62\u6210\u5BF9\u7167\u3002"
@@ -3398,7 +3436,7 @@ MonoBehaviour:
     - "\u59FF\u6001"
     anchor: {fileID: 1761841989}
     required: 0
-    deferred: 1
+    deferred: 0
   - id: 227504
     displayName: "\u8D34\u5851\u7EB9\u9676\u7F50"
     description: "\u9971\u6EE1\u5668\u8EAB\u4E0E\u8D34\u5851\u7EB9\u6837\u628A\u5B9E\u7528\u5668\u8F6C\u5316\u4E3A\u517C\u5177\u81EA\u7136\u610F\u8C61\u548C\u88C5\u9970\u8DA3\u5473\u7684\u9648\u8BBE\u3002"
@@ -3409,7 +3447,7 @@ MonoBehaviour:
     - "\u7EB9\u6837"
     anchor: {fileID: 535658096}
     required: 0
-    deferred: 1
+    deferred: 0
   - id: 233411
     displayName: "\u5510\u4EE3\u5973\u4FD1"
     description: "\u4FEE\u957F\u8EAB\u4F53\u3001\u5C42\u53E0\u8863\u7EB9\u4E0E\u7EC6\u5C0F\u53D1\u5F0F\uFF0C\u5171\u540C\u5851\u9020\u5510\u4EE3\u5973\u6027\u5F62\u8C61\u3002"
@@ -3420,7 +3458,7 @@ MonoBehaviour:
     - "\u8EAB\u4F53"
     anchor: {fileID: 2046335226}
     required: 0
-    deferred: 1
+    deferred: 0
   - id: 233425
     displayName: "\u5510\u4EE3\u7537\u4FD1"
     description: "\u7AD9\u7ACB\u7684\u7537\u6027\u4EBA\u7269\u4EE5\u5F00\u5F20\u624B\u52BF\u548C\u6E05\u6670\u670D\u5236\u8868\u73B0\u53E6\u4E00\u79CD\u793E\u4F1A\u5F62\u8C61\u3002"
@@ -3431,7 +3469,7 @@ MonoBehaviour:
     - "\u8EAB\u4EFD"
     anchor: {fileID: 1662060031}
     required: 0
-    deferred: 1
+    deferred: 0
   - id: 227114
     displayName: "\u5355\u67C4\u9676\u58F6"
     description: "\u6D41\u3001\u67C4\u4E0E\u9971\u6EE1\u5668\u8EAB\u7EC4\u6210\u52A8\u6001\u8F6E\u5ED3\uFF0C\u4E00\u4EF6\u76DB\u5668\u4E5F\u4F53\u73B0\u4F7F\u7528\u65B9\u5F0F\u4E0E\u9020\u578B\u8282\u594F\u3002"
@@ -3452,7 +3490,7 @@ MonoBehaviour:
     - "\u996E\u98DF\u5668"
     - "\u5E73\u9762"
     anchor: {fileID: 1449530020}
-    required: 1
+    required: 0
     deferred: 0
   - id: 229481
     displayName: "\u4E66\u753B\u5408\u5377"
@@ -3464,7 +3502,7 @@ MonoBehaviour:
     - "\u5408\u5377"
     anchor: {fileID: 77842968}
     required: 0
-    deferred: 1
+    deferred: 0
   - id: 370850
     displayName: "\u53CC\u5E45\u58A8\u8FF9"
     description: "\u300A\u53CC\u5E45\u58A8\u8FF9\u300B\uFF0C\u5E74\u4EE3\u5F85\u6838\u3002"
@@ -3474,7 +3512,7 @@ MonoBehaviour:
     - "\u53CC\u5E45"
     anchor: {fileID: 2031155786}
     required: 0
-    deferred: 1
+    deferred: 0
   - id: 370695
     displayName: "\u864E\u5578\u5C71\u6797\u56FE"
     description: "\u300A\u864E\u5578\u5C71\u6797\u56FE\u300B\uFF0C\u6E05\u4EE3\u3002"
@@ -3485,7 +3523,7 @@ MonoBehaviour:
     - "\u5C71\u6797"
     anchor: {fileID: 1076983346}
     required: 0
-    deferred: 1
+    deferred: 0
   - id: 370716
     displayName: "\u7AF9\u77F3\u82B1\u9E1F\u56FE"
     description: "\u300A\u7AF9\u77F3\u82B1\u9E1F\u56FE\u300B\uFF0C\u5B8B\u4EE3\u3002"
@@ -3496,7 +3534,7 @@ MonoBehaviour:
     - "\u82B1\u9E1F"
     anchor: {fileID: 396933104}
     required: 0
-    deferred: 1
+    deferred: 0
   - id: 230679
     displayName: "\u5C71\u6C34\u56FE"
     description: "\u300A\u5C71\u6C34\u56FE\u300B\uFF0C\u660E\u4EE3\u3002"
@@ -3506,7 +3544,7 @@ MonoBehaviour:
     - "\u5C71\u6C34"
     anchor: {fileID: 1761778062}
     required: 0
-    deferred: 1
+    deferred: 0
   - id: 370710
     displayName: "\u82A6\u96C1\u56FE"
     description: "\u300A\u82A6\u96C1\u56FE\u300B\uFF0C\u6E05\u4EE3\u3002"
@@ -3517,7 +3555,7 @@ MonoBehaviour:
     - "\u9E1F"
     anchor: {fileID: 1165987043}
     required: 0
-    deferred: 1
+    deferred: 0
   - id: 370742
     displayName: "\u4EBA\u7269\u5C71\u6C34\u56FE"
     description: "\u300A\u4EBA\u7269\u5C71\u6C34\u56FE\u300B\uFF0C\u660E\u4EE3\u3002"
@@ -3528,7 +3566,7 @@ MonoBehaviour:
     - "\u5C71\u6C34"
     anchor: {fileID: 1310928311}
     required: 0
-    deferred: 1
+    deferred: 0
   - id: 259308
     displayName: "\u51FA\u884C\u56FE"
     description: "\u300A\u51FA\u884C\u56FE\u300B\uFF0C\u5E74\u4EE3\u5F85\u6838\u3002"
@@ -3537,40 +3575,464 @@ MonoBehaviour:
     - "\u51FA\u884C"
     anchor: {fileID: 279830326}
     required: 0
-    deferred: 1
+    deferred: 0
   roadNodes:
-  - id: ENTRY_ROTUNDA
-    anchor: {fileID: 0}
-  - id: ROTUNDA_EAST_IN
-    anchor: {fileID: 0}
-  - id: ROTUNDA_EAST_OUT
-    anchor: {fileID: 0}
-  - id: ATRIUM_EAST_TURN
-    anchor: {fileID: 0}
-  - id: D_DOOR_NORTH
-    anchor: {fileID: 0}
-  - id: D_DOOR_SOUTH
-    anchor: {fileID: 0}
-  - id: D_CABINET_AISLE
-    anchor: {fileID: 0}
-  - id: ROTUNDA_WEST_IN
-    anchor: {fileID: 0}
-  - id: ROTUNDA_WEST_OUT
-    anchor: {fileID: 0}
-  - id: ATRIUM_WEST_TURN
-    anchor: {fileID: 0}
+  - id: ROTUNDA_NORTH
+    anchor: {fileID: 1819602887}
+  - id: ROTUNDA_SOUTH
+    anchor: {fileID: 1769619634}
+  - id: START_ROTUNDA_SOUTH
+    anchor: {fileID: 1796331397}
+  - id: ROTUNDA_EAST
+    anchor: {fileID: 191956275}
+  - id: ROTUNDA_EAST_CONNECT
+    anchor: {fileID: 1910587787}
+  - id: ROTUNDA_WEST
+    anchor: {fileID: 1364237396}
+  - id: ROTUNDA_WEST_CONNECT
+    anchor: {fileID: 887138161}
+  - id: ROTUNDA_WEST_A
+    anchor: {fileID: 67121506}
+  - id: ROTUNDA_WEST_C
+    anchor: {fileID: 2139336001}
+  - id: ROTUNDA_EAST_D
+    anchor: {fileID: 234545204}
+  - id: ROTUNDA_EAST_B
+    anchor: {fileID: 2051401739}
+  - id: A_C_CONNECT
+    anchor: {fileID: 764720261}
   - id: C_DOOR_NORTH
-    anchor: {fileID: 0}
-  - id: C_DOOR_SOUTH
-    anchor: {fileID: 0}
-  - id: C_CABINET_AISLE
-    anchor: {fileID: 0}
+    anchor: {fileID: 1386556331}
+  - id: C_DOOR_EAST
+    anchor: {fileID: 1853071116}
+  - id: C_DOOR_CONNECT
+    anchor: {fileID: 1300095401}
+  - id: C_CENTER
+    anchor: {fileID: 1580548031}
+  - id: C_PAINTING_CONNECT
+    anchor: {fileID: 309637189}
+  - id: C_CENTER_CONNECT
+    anchor: {fileID: 900064742}
+  - id: D_DOOR_NORTH
+    anchor: {fileID: 361212406}
+  - id: D_DOOR_WEST
+    anchor: {fileID: 561230653}
+  - id: D_DOOR_CONNECT
+    anchor: {fileID: 1043271048}
+  - id: D_CENTER
+    anchor: {fileID: 1293925695}
+  - id: D_CENTER_CONNECT
+    anchor: {fileID: 1596450263}
+  - id: D_PAINT
+    anchor: {fileID: 1802664540}
+  - id: A_DOOR_EAST
+    anchor: {fileID: 1100045591}
+  - id: A_DOOR_SOUTH
+    anchor: {fileID: 477431466}
+  - id: A_DOOR_CONNECT
+    anchor: {fileID: 313734746}
+  - id: A_DOOR_PAINT
+    anchor: {fileID: 645456432}
+  - id: A_CENTER
+    anchor: {fileID: 557430567}
+  - id: A_CENTER_CONNECT
+    anchor: {fileID: 2071585537}
+  - id: B_DOOR_WEST
+    anchor: {fileID: 64088689}
+  - id: B_DOOR_CONNECT
+    anchor: {fileID: 839476771}
+  - id: B_DOOR_SOUTH
+    anchor: {fileID: 1723294161}
+  - id: B_DOOR_PAINT
+    anchor: {fileID: 134713095}
+  - id: B_D_CONNECT
+    anchor: {fileID: 1070354947}
+  - id: B_CENTER
+    anchor: {fileID: 676504685}
+  - id: B_CENTER_CONNECT
+    anchor: {fileID: 909107914}
   connections:
+  - from: ROTUNDA_NORTH
+    to: ROTUNDA_WEST_A
+    corners: []
+    bidirectional: 1
+  - from: ROTUNDA_NORTH
+    to: ROTUNDA_EAST_B
+    corners: []
+    bidirectional: 1
+  - from: ROTUNDA_SOUTH
+    to: ROTUNDA_WEST_C
+    corners: []
+    bidirectional: 1
+  - from: ROTUNDA_SOUTH
+    to: START_ROTUNDA_SOUTH
+    corners: []
+    bidirectional: 1
+  - from: START_ROTUNDA_SOUTH
+    to: D_DOOR_WEST
+    corners: []
+    bidirectional: 1
+  - from: START_ROTUNDA_SOUTH
+    to: C_DOOR_EAST
+    corners: []
+    bidirectional: 1
+  - from: ROTUNDA_EAST
+    to: ROTUNDA_EAST_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: ROTUNDA_EAST
+    to: B_D_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: ROTUNDA_EAST_CONNECT
+    to: ROTUNDA_EAST_B
+    corners: []
+    bidirectional: 1
+  - from: ROTUNDA_WEST
+    to: ROTUNDA_WEST_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: ROTUNDA_WEST
+    to: A_C_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: ROTUNDA_WEST_CONNECT
+    to: ROTUNDA_WEST_A
+    corners: []
+    bidirectional: 1
+  - from: ROTUNDA_WEST_A
+    to: A_DOOR_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: ROTUNDA_WEST_C
+    to: C_DOOR_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: ROTUNDA_WEST_CONNECT
+    to: ROTUNDA_WEST_C
+    corners: []
+    bidirectional: 1
+  - from: ROTUNDA_EAST_D
+    to: D_DOOR_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: ROTUNDA_EAST_CONNECT
+    to: ROTUNDA_EAST_D
+    corners: []
+    bidirectional: 1
+  - from: ROTUNDA_EAST_B
+    to: B_DOOR_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: A_C_CONNECT
+    to: C_DOOR_NORTH
+    corners: []
+    bidirectional: 1
+  - from: C_DOOR_NORTH
+    to: C_DOOR_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: C_DOOR_EAST
+    to: C_CENTER_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: C_DOOR_CONNECT
+    to: C_CENTER_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: C_CENTER
+    to: C_CENTER_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: C_CENTER
+    to: C_PAINTING_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: C_PAINTING_CONNECT
+    to: C_CENTER_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: D_DOOR_NORTH
+    to: D_DOOR_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: D_DOOR_NORTH
+    to: B_D_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: D_DOOR_WEST
+    to: D_CENTER_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: D_CENTER
+    to: D_CENTER_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: D_CENTER
+    to: D_PAINT
+    corners: []
+    bidirectional: 1
+  - from: D_CENTER_CONNECT
+    to: D_PAINT
+    corners: []
+    bidirectional: 1
+  - from: A_DOOR_EAST
+    to: A_CENTER_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: A_DOOR_EAST
+    to: B_DOOR_WEST
+    corners: []
+    bidirectional: 1
+  - from: A_DOOR_SOUTH
+    to: A_DOOR_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: A_C_CONNECT
+    to: A_DOOR_SOUTH
+    corners: []
+    bidirectional: 1
+  - from: A_DOOR_SOUTH
+    to: A_DOOR_PAINT
+    corners: []
+    bidirectional: 1
+  - from: A_DOOR_CONNECT
+    to: A_DOOR_PAINT
+    corners: []
+    bidirectional: 1
+  - from: A_CENTER
+    to: A_CENTER_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: A_DOOR_SOUTH
+    to: A_CENTER
+    corners: []
+    bidirectional: 1
+  - from: B_DOOR_WEST
+    to: B_CENTER_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: B_DOOR_CONNECT
+    to: B_DOOR_SOUTH
+    corners: []
+    bidirectional: 1
+  - from: B_DOOR_SOUTH
+    to: B_D_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: B_DOOR_SOUTH
+    to: B_DOOR_PAINT
+    corners: []
+    bidirectional: 1
+  - from: B_DOOR_CONNECT
+    to: B_DOOR_PAINT
+    corners: []
+    bidirectional: 1
+  - from: B_CENTER
+    to: B_CENTER_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: B_DOOR_SOUTH
+    to: B_CENTER
+    corners: []
+    bidirectional: 1
+  - from: B_DOOR_CONNECT
+    to: B_CENTER_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: 228923
+    to: A_CENTER
+    corners: []
+    bidirectional: 1
+  - from: 228923
+    to: A_DOOR_SOUTH
+    corners: []
+    bidirectional: 1
+  - from: 371107
+    to: A_CENTER_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: 371107
+    to: A_DOOR_EAST
+    corners: []
+    bidirectional: 1
+  - from: 232993
+    to: A_CENTER
+    corners: []
+    bidirectional: 1
+  - from: 232993
+    to: A_DOOR_SOUTH
+    corners: []
+    bidirectional: 1
+  - from: 230334
+    to: A_DOOR_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: 230334
+    to: A_CENTER_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: 230949
+    to: B_CENTER_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: 230949
+    to: B_DOOR_WEST
+    corners: []
+    bidirectional: 1
+  - from: 233918
+    to: B_CENTER
+    corners: []
+    bidirectional: 1
+  - from: 233918
+    to: B_DOOR_SOUTH
+    corners: []
+    bidirectional: 1
+  - from: 233915
+    to: B_DOOR_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: 233915
+    to: B_CENTER_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: 230163
+    to: B_CENTER
+    corners: []
+    bidirectional: 1
+  - from: 230163
+    to: B_DOOR_SOUTH
+    corners: []
+    bidirectional: 1
+  - from: 227492
+    to: C_CENTER
+    corners: []
+    bidirectional: 1
+  - from: 227492
+    to: C_DOOR_NORTH
+    corners: []
+    bidirectional: 1
+  - from: 371131
+    to: C_DOOR_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: 371131
+    to: C_CENTER_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: 233437
+    to: C_CENTER
+    corners: []
+    bidirectional: 1
+  - from: 233437
+    to: C_DOOR_NORTH
+    corners: []
+    bidirectional: 1
+  - from: 227504
+    to: C_CENTER_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: 227504
+    to: C_DOOR_EAST
+    corners: []
+    bidirectional: 1
+  - from: 233411
+    to: D_CENTER_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: 233411
+    to: D_DOOR_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: 233425
+    to: D_CENTER
+    corners: []
+    bidirectional: 1
+  - from: 233425
+    to: D_DOOR_NORTH
+    corners: []
+    bidirectional: 1
+  - from: 227114
+    to: D_CENTER_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: 227114
+    to: D_DOOR_WEST
+    corners: []
+    bidirectional: 1
+  - from: 227495
+    to: D_CENTER
+    corners: []
+    bidirectional: 1
+  - from: 227495
+    to: D_DOOR_NORTH
+    corners: []
+    bidirectional: 1
+  - from: 229481
+    to: C_DOOR_NORTH
+    corners: []
+    bidirectional: 1
+  - from: 229481
+    to: A_DOOR_SOUTH
+    corners: []
+    bidirectional: 1
+  - from: 370850
+    to: A_DOOR_PAINT
+    corners: []
+    bidirectional: 1
+  - from: 370850
+    to: A_CENTER
+    corners: []
+    bidirectional: 1
+  - from: 370695
+    to: D_DOOR_NORTH
+    corners: []
+    bidirectional: 1
+  - from: 370695
+    to: B_DOOR_SOUTH
+    corners: []
+    bidirectional: 1
+  - from: 370716
+    to: B_DOOR_PAINT
+    corners: []
+    bidirectional: 1
+  - from: 370716
+    to: B_CENTER
+    corners: []
+    bidirectional: 1
+  - from: 230679
+    to: C_PAINTING_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: 370710
+    to: C_PAINTING_CONNECT
+    corners: []
+    bidirectional: 1
+  - from: 370710
+    to: C_DOOR_NORTH
+    corners: []
+    bidirectional: 1
+  - from: 370742
+    to: A_DOOR_EAST
+    corners: []
+    bidirectional: 1
+  - from: 370742
+    to: B_DOOR_WEST
+    corners: []
+    bidirectional: 1
+  - from: 259308
+    to: D_PAINT
+    corners: []
+    bidirectional: 1
+  - from: 259308
+    to: D_DOOR_NORTH
+    corners: []
+    bidirectional: 1
   - from: START
-    to: 
+    to: START_ROTUNDA_SOUTH
     corners: []
     bidirectional: 0
-  routeSource: 0
+  routeSource: 1
   navMeshAgentTypeId: 0
   navMeshAreaMask: -1
   navMeshSampleDistance: 0.5
@@ -3607,7 +4069,7 @@ MonoBehaviour:
   m_Center: {x: 0, y: 2, z: 0}
   m_LayerMask:
     serializedVersion: 2
-    m_Bits: 4294967295
+    m_Bits: 823
   m_UseGeometry: 0
   m_DefaultArea: 0
   m_GenerateLinks: 0
@@ -3869,6 +4331,18 @@ MeshFilter:
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 764720260}
   m_Mesh: {fileID: 4300000, guid: 2638ac6882facd647aca716f719310e9, type: 2}
+--- !u!134 &786711030
+PhysicMaterial:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_Name: 
+  dynamicFriction: 0.6
+  staticFriction: 0.6
+  bounciness: 0
+  frictionCombine: 0
+  bounceCombine: 0
 --- !u!1 &839476770
 GameObject:
   m_ObjectHideFlags: 0
@@ -4383,7 +4857,7 @@ GameObject:
   serializedVersion: 6
   m_Component:
   - component: {fileID: 969460890}
-  m_Layer: 0
+  m_Layer: 31
   m_Name: ObstacleParent
   m_TagString: Untagged
   m_Icon: {fileID: 0}
@@ -6200,6 +6674,18 @@ MonoBehaviour:
   verbose: 0
   createComponents: 1
   updateDynamically: 1
+--- !u!134 &1591390399
+PhysicMaterial:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_Name: 
+  dynamicFriction: 0.6
+  staticFriction: 0.6
+  bounciness: 0
+  frictionCombine: 0
+  bounceCombine: 0
 --- !u!1 &1596450262
 GameObject:
   m_ObjectHideFlags: 0
@@ -6508,7 +6994,7 @@ GameObject:
   serializedVersion: 6
   m_Component:
   - component: {fileID: 1750823280}
-  m_Layer: 0
+  m_Layer: 31
   m_Name: BufferParent
   m_TagString: Untagged
   m_Icon: {fileID: 0}
@@ -18567,7 +19053,7 @@ BoxCollider:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 5510721257878010388}
-  m_Material: {fileID: 0}
+  m_Material: {fileID: 1591390399}
   m_IncludeLayers:
     serializedVersion: 2
     m_Bits: 0
@@ -32706,7 +33192,7 @@ BoxCollider:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 4107215940357910944}
-  m_Material: {fileID: 0}
+  m_Material: {fileID: 786711030}
   m_IncludeLayers:
     serializedVersion: 2
     m_Bits: 0
@@ -40096,7 +40582,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 1
+  m_IsActive: 0
 --- !u!1 &2633103800657123264
 GameObject:
   m_ObjectHideFlags: 0
@@ -41340,7 +41826,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 1
+  m_IsActive: 0
 --- !u!33 &2735740511328745346
 MeshFilter:
   m_ObjectHideFlags: 0
@@ -58389,7 +58875,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 1
+  m_IsActive: 0
 --- !u!1 &4244468697157336126
 GameObject:
   m_ObjectHideFlags: 0
@@ -63826,7 +64312,7 @@ BoxCollider:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 4793266742116965341}
-  m_Material: {fileID: 0}
+  m_Material: {fileID: 291349468}
   m_IncludeLayers:
     serializedVersion: 2
     m_Bits: 0
@@ -72886,7 +73372,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 1
+  m_IsActive: 0
 --- !u!4 &5440243008865709143
 Transform:
   m_ObjectHideFlags: 0
@@ -83971,7 +84457,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 1
+  m_IsActive: 0
 --- !u!4 &6468690060535153517
 Transform:
   m_ObjectHideFlags: 0
@@ -107967,7 +108453,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 1
+  m_IsActive: 0
 --- !u!1 &8697270029901386215
 GameObject:
   m_ObjectHideFlags: 0

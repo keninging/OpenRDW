@@ -2,6 +2,14 @@
 
 日期：2026-12-14，Asia/Shanghai。所有命令的工作目录为仓库内层 Unity 工程 `OpenRDW/`。
 
+## 2026-12-16 全馆 POI 更新
+
+- Unity 2022.3.62f3 的 MuseumTour 使用实际 NavMesh 生成了 24 件展品、576 条有向路线。意图“我想看山水图”、预算 180 秒、速度 1.4 m/s 时，同一任务的旧 JSON 为 49,607 字节，新矩阵为 10,426 字节。可通过 `Tools/OpenRDW/Check Full Museum POI Selection` 复核耗时矩阵、截断及固定首站行为。5 个剩余 POI 产生 24 条不同排列，覆盖 5 个下一站。指定首站时，24 条排列均遵守约束。
+- 运行 `python -B -m unittest discover -s tools/TourPlanner -p test_server.py` 通过 30 项测试。将 Unity 实际矩阵发送到新版 Python 服务及本地 Mock，通过名称匹配分别选择了山水图 230679、圆形铜镜 228923 和唐三彩骆驼 227492。
+- 全馆 Keyboard + DualModel 的 Mock 试次使用 180 秒预算及“我想看山水图”。初案来源为 HTTP，可用 24 件、必访 0 件。Model 1、Model 2、路段提交及到达记录均指向 230679，试次完成。日志为 `Experiment Results/2026-12-16_14-51-50/Tour-4a5e1ac2e6cc4e6aa90203e8a8b96135.jsonl`。
+- 独立三件任务以“请先看单柄陶壶”运行相同的 Keyboard + DualModel 检查。按 227114、227495、227492 的顺序到达，覆盖 2/2 必访项，路线决策回退 0 次。日志为 `Experiment Results/2026-12-16_14-50-17/Tour-6aa23ef75b194892aa0835190a3db75e.jsonl`。先前 14:47 的试次因编辑器脚本重载中断，以 14:50 的完整重跑作为验收记录。
+- 以上两项完整试次的提供方为 `127.0.0.1/local-mock`。当时 8765 端口的既有服务对全馆矩阵返回 HTTP 400；真实模型的语义相关性和 HMD 实机结果待在原模型环境重启新版服务后验证。
+
 ## 1. 已实现
 
 - 独立 Ours 流水线、冻结上下文及本地复制 waypoint 提交；A–E 的预测、目标函数与候选枚举未改动。

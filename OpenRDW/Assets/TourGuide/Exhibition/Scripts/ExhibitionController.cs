@@ -127,6 +127,36 @@ namespace DigitalMuseum.Exhibition
             ShowDetails(exhibit, this);
         }
 
+        public bool ShowDetails(string exhibitId, string fallbackTitle, string fallbackDescription)
+        {
+            if (primaryController == null)
+                primaryController = this;
+            if (primaryController != this)
+                return primaryController.ShowDetails(exhibitId, fallbackTitle, fallbackDescription);
+            if (string.IsNullOrWhiteSpace(exhibitId))
+                return false;
+
+            ExhibitData data = catalog != null ? catalog.Find(exhibitId) : null;
+            if (data == null)
+            {
+                data = new ExhibitData
+                {
+                    id = exhibitId,
+                    title = string.IsNullOrWhiteSpace(fallbackTitle) ? exhibitId : fallbackTitle,
+                    subtitle = "导览展品",
+                    summary = string.IsNullOrWhiteSpace(fallbackDescription) ? "暂无详细介绍。" : fallbackDescription,
+                    description = System.Array.Empty<string>(),
+                    highlights = System.Array.Empty<string>(),
+                    keywords = System.Array.Empty<string>()
+                };
+            }
+
+            ExhibitionController source = FindObjectsOfType<ExhibitionController>(true)
+                .FirstOrDefault(controller => controller.ExhibitId == exhibitId);
+            ShowDetails(data, source);
+            return true;
+        }
+
         private void ShowDetails(ExhibitData data, ExhibitionController source)
         {
             if (detailPanel == null || data == null)

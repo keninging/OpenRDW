@@ -35,6 +35,7 @@ public sealed class TourRouteDescriptor
 [Serializable]
 public sealed class TourPlan
 {
+    [JsonIgnore] internal string ModelSource { get; set; }
     public string theme;
     public string[] selectedOptionalPoiIds;
     public string[] visitOrder;

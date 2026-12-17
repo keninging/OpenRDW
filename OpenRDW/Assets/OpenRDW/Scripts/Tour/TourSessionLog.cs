@@ -23,6 +23,14 @@ internal sealed class TourSessionLog
         public string requestJson;
         public string responseJson;
         public bool candidatesTruncated;
+        public int requestBytes;
+        public int availablePoiCount;
+        public string[] selectedOptionalPoiIds;
+        public int candidateNextPoiCount;
+        public int generatedRoutes;
+        public int rejectedByBudget;
+        public int rejectedByPrediction;
+        public bool evaluationDeadlineReached;
         public string currentPoiId;
         public string selectedCandidateId;
         public string modelSource;
@@ -133,9 +141,9 @@ internal sealed class TourSessionLog
 
     public string SessionId => id;
 
-    public TourSessionLog(string directory)
+    public TourSessionLog(string directory, bool rejectedBeforeStart = false)
     {
-        path = Path.Combine(directory, "Tour-" + id + ".jsonl");
+        path = Path.Combine(directory, (rejectedBeforeStart ? "RejectedPlan-" : "Tour-") + id + ".jsonl");
     }
 
     public void Write(string eventName, int step, int decisionId, int segmentId, Entry entry)

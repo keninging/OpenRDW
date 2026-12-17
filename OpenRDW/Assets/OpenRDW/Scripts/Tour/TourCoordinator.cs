@@ -19,6 +19,10 @@ public sealed partial class TourCoordinator : MonoBehaviour
     [SerializeField] private bool showControls = true;
     [SerializeField] private bool optimizeAtPoi = true;
     [SerializeField] private bool useHttpPlanner;
+    [Tooltip("Stop before starting a trial if the initial HTTP semantic plan fails.")]
+    [SerializeField] private bool requireHttpSemanticPlan;
+    [Tooltip("Additional exhibits required by this task. Leave empty for an open visit.")]
+    [SerializeField] private string[] taskRequiredPoiIds = Array.Empty<string>();
     [SerializeField, FormerlySerializedAs("experimentMode")]
     private TourExperimentMode decisionMode = TourExperimentMode.LegacyAdaptive;
     [SerializeField, Min(0.01f)] private float manualWaypointArrivalRadius = 0.30f;
@@ -42,6 +46,22 @@ public sealed partial class TourCoordinator : MonoBehaviour
         !(UsesDualModel && !UsesAutoPilot);
     internal InitialConfiguration HmdEntrance => new InitialConfiguration(map.EntrancePosition, map.EntranceForward);
     internal InitialConfiguration TourEntrance => new InitialConfiguration(map.EntrancePosition, map.EntranceForward);
+
+    public event System.Action<string, string> WalkingToPoi;
+    public event System.Action<string, string> PoiArrived;
+    public event System.Action<string> PlanReady;
+    public event System.Action<MovementManager> TourStarted;
+    public event System.Action TourCompleted;
+    public event System.Action AwaitingRouteDecision;
+
+    public bool IsStarted => started;
+
+
+    public bool TryGetPoi(string id, out TourMap.Poi poi)
+    {
+        poi = null;
+        return map != null && map.TryGetPoi(id, out poi);
+    }
 
     private readonly HashSet<string> visited = new HashSet<string>(StringComparer.Ordinal);
     private readonly List<string> arrivalOrder = new List<string>();
@@ -76,6 +96,11 @@ public sealed partial class TourCoordinator : MonoBehaviour
     private bool ended;
     private string stopReason;
     private string planSource;
+    private string initialFallbackReason;
+    private string routeModelSource;
+    private string routeFallbackReason;
+    private int initialRequestBytes;
+    private string semanticResponseJson;
     private string intent = DefaultIntent;
     private string budgetText = "120";
     private string status = "Choose a plan source and start the tour.";
@@ -142,12 +167,23 @@ public sealed partial class TourCoordinator : MonoBehaviour
     }
 
     public bool BeginTour(string userIntent, int budgetSeconds, bool fromHttp, TourExperimentMode mode)
+        => BeginTour(userIntent, budgetSeconds, fromHttp, mode, null, taskRequiredPoiIds);
+
+    internal bool BeginTour(string userIntent, int budgetSeconds, bool fromHttp, TourExperimentMode mode,
+        ISet<string> includedIds, string[] requiredIds)
     {
         if (started || ended || !isActiveAndEnabled || !Enum.IsDefined(typeof(TourExperimentMode), mode))
             return false;
 
         CancelRequest();
         plan = null;
+        planSource = initialFallbackReason = routeModelSource = routeFallbackReason = semanticResponseJson = null;
+        initialRequestBytes = 0;
+        if (requireHttpSemanticPlan && !fromHttp)
+        {
+            status = "This experiment requires an HTTP semantic plan. Enable Use LLM service.";
+            return false;
+        }
         if (string.IsNullOrWhiteSpace(userIntent) || userIntent.Length > 1000 || budgetSeconds <= 0)
         {
             status = "Enter a tour request (up to 1,000 characters) and a positive time budget.";
@@ -183,7 +219,17 @@ public sealed partial class TourCoordinator : MonoBehaviour
         sessionMode = mode;
         sessionUsesHttp = fromHttp;
         optimizeAtPoi = mode != TourExperimentMode.Fixed;
-        planRequest = map.CreateRequest(userIntent.Trim(), budgetSeconds, PlanningSpeed);
+        planRequest = map.CreateRequest(userIntent.Trim(), budgetSeconds, PlanningSpeed, includedIds);
+        var available = new HashSet<string>(planRequest.pois.Select(p => p.id), StringComparer.Ordinal);
+        if (available.Count == 0 || (includedIds != null && !available.SetEquals(includedIds)) ||
+            !(requiredIds ?? Array.Empty<string>()).All(available.Contains) ||
+            (!string.IsNullOrEmpty(planRequest.firstPoiId) && !available.Contains(planRequest.firstPoiId)))
+        {
+            status = "The task contains an unavailable exhibit or has no eligible exhibits.";
+            return false;
+        }
+        planRequest.requiredPoiIds = planRequest.requiredPoiIds.Union(requiredIds ?? Array.Empty<string>(),
+            StringComparer.Ordinal).ToArray();
         requestCancellation = new CancellationTokenSource();
         status = fromHttp ? "Requesting a tour plan…" : "Preparing the fixed tour plan…";
         StartCoroutine(LoadPlan(planRequest, fromHttp, requestGeneration, requestCancellation.Token));
@@ -194,7 +240,7 @@ public sealed partial class TourCoordinator : MonoBehaviour
     {
         if (!started || ended || !isActiveAndEnabled || !UsesDynamicSemantics ||
             string.IsNullOrWhiteSpace(userIntent) || userIntent.Length > 1000 || additionalRequiredPoiIds == null ||
-            additionalRequiredPoiIds.Any(id => !map.TryGetPoi(id, out _)))
+            additionalRequiredPoiIds.Any(id => !planRequest.pois.Any(p => p.id == id)))
             return false;
 
         foreach (string id in additionalRequiredPoiIds)
@@ -226,14 +272,28 @@ public sealed partial class TourCoordinator : MonoBehaviour
             yield break;
 
         planSource = fromHttp ? "http" : "fixed";
+        initialRequestBytes = (planner as NetworkTourPlanner)?.RequestBytes ?? 0;
+        semanticResponseJson = fromHttp && response != null ? JsonUtility.ToJson(response) : null;
         string validationError = null;
         if (error != null || !TourPlanning.TryValidate(map, request, response, PlanningSpeed, out validationError))
         {
             string reason = error ?? validationError;
-            if (!UsesDualModel && (!fromHttp || string.IsNullOrEmpty(request.firstPoiId) ||
-                !string.Equals(request.intent, DefaultIntent, StringComparison.Ordinal)))
+            if (requireHttpSemanticPlan || (!UsesDualModel && (!fromHttp || string.IsNullOrEmpty(request.firstPoiId) ||
+                !string.Equals(request.intent, DefaultIntent, StringComparison.Ordinal))))
             {
                 status = reason;
+                planSource = null;
+                var failedLog = new TourSessionLog(configuration.statisticsLogger.RESULT_WITH_TIME_DIRECTORY,
+                    rejectedBeforeStart: true);
+                failedLog.Write("plan_rejected", 0, 0, 0, new TourSessionLog.Entry
+                {
+                    mode = sessionMode.ToString(), participantCode = participantCode,
+                    intent = request.intent, timeBudgetSeconds = request.timeBudgetSeconds, status = reason,
+                    requestBytes = initialRequestBytes, availablePoiCount = request.pois.Length,
+                    planSource = fromHttp ? "http" : "fixed", modelSource = response?.ModelSource,
+                    requiredPoiIds = request.requiredPoiIds, responseJson = semanticResponseJson
+                });
+                Debug.LogWarning("Initial semantic plan rejected. " + reason, this);
                 ReleaseRequest();
                 yield break;
             }
@@ -258,6 +318,7 @@ public sealed partial class TourCoordinator : MonoBehaviour
             }
 
             planSource = UsesDualModel ? "local-deterministic-fallback" : "fixed-fallback";
+            initialFallbackReason = reason;
             Debug.LogWarning("Tour planning fell back to a validated local tour. " + reason, this);
         }
 
@@ -266,6 +327,7 @@ public sealed partial class TourCoordinator : MonoBehaviour
         status = plan.theme + " (" + planSource + ")";
         if (configuration.movementController == GlobalConfiguration.MovementController.HMD)
             status += "\nStand in the tracking area and press R when ready.";
+        PlanReady?.Invoke(plan.theme);
         ReleaseRequest();
     }
 
@@ -288,6 +350,9 @@ public sealed partial class TourCoordinator : MonoBehaviour
             clockSource = configuration.useSimulationTime ? "fixed_simulation" : "unity_game_time",
             theme = plan.theme, intent = planRequest.intent, order = plan.visitOrder,
             planSource = planSource, adaptive = optimizeAtPoi, requiredCount = planRequest.requiredPoiIds.Length,
+            modelSource = plan.ModelSource ?? planSource, fallbackReason = initialFallbackReason,
+            requiredPoiIds = planRequest.requiredPoiIds, selectedOptionalPoiIds = plan.selectedOptionalPoiIds,
+            requestBytes = initialRequestBytes, availablePoiCount = planRequest.pois.Length, responseJson = semanticResponseJson,
             mode = sessionMode.ToString(), participantCode = participantCode,
             planVersion = UsesDualModel ? planVersion : 0,
             motionMode = configuration.movementController.ToString(), motionModel = MotionModelId,
@@ -310,7 +375,9 @@ public sealed partial class TourCoordinator : MonoBehaviour
         execution = new TourExecutionTelemetry(configuration, avatar);
         redirection.ResetStarted += OnResetStarted;
         redirection.ResetEnded += OnResetEnded;
-        ContinueTour(TourMap.EntranceId, plan.visitOrder.ToList(), plan.visitOrder[0]);
+        TourStarted?.Invoke(movement);
+        ContinueTour(TourMap.EntranceId, plan.visitOrder.ToList(),
+            UsesDualModel ? planRequest.firstPoiId : plan.visitOrder[0]);
     }
 
     public void OnAfterTourStep(MovementManager movement, bool resetOccurredThisStep)
@@ -342,6 +409,7 @@ public sealed partial class TourCoordinator : MonoBehaviour
         arrivalOrder.Add(reached.TargetPoiId);
         stateVersion++;
         int eventId = runtimeEvents.Next();
+        PoiArrived?.Invoke(reached.TargetPoiId, map.TryGetPoi(reached.TargetPoiId, out var p) ? p.displayName : reached.TargetPoiId);
         var redirection = avatar.redirectionManager;
         var physicalPosition = Utilities.FlattenedPos2D(redirection.GetPosReal(
             Utilities.FlattenedPos3D(redirection.headTransform.position)));
@@ -401,6 +469,7 @@ public sealed partial class TourCoordinator : MonoBehaviour
         CancelRouteDecision();
         if (UsesDualModel)
         {
+            AwaitingRouteDecision?.Invoke();
             decisionCancellation = new CancellationTokenSource();
             StartCoroutine(DecideDualModelRoute(from, firstPoi, decisionCancellation));
             return;
@@ -408,6 +477,7 @@ public sealed partial class TourCoordinator : MonoBehaviour
 
         if (UsesDistribution)
         {
+            AwaitingRouteDecision?.Invoke();
             decisionCancellation = new CancellationTokenSource();
             StartCoroutine(DecideRemainingRoute(from, remaining, firstPoi, decisionCancellation));
             return;
@@ -726,7 +796,7 @@ public sealed partial class TourCoordinator : MonoBehaviour
             previousOrder = request.currentVisitOrder, requiredPoiIds = RequiredIds.ToArray(),
             feasible = accepted, semanticValidated = validated, status = error, reason = reason,
             elapsedMilliseconds = requestTimer.Elapsed.TotalMilliseconds, stateVersion = version,
-            modelSource = "model1", motionModel = MotionModelId
+            modelSource = response?.ModelSource, motionModel = MotionModelId
         });
         if (accepted)
             complete(response, replacement);
@@ -886,6 +956,8 @@ public sealed partial class TourCoordinator : MonoBehaviour
         execution?.AddTrialFields(summary);
         feedback.AddTrialFields(summary);
         log.Write("trial_end", step, decisionId, segmentId, summary);
+        if (endState == 0)
+            TourCompleted?.Invoke();
     }
 
     private string SelectNext(string from, List<string> remaining)
@@ -972,6 +1044,7 @@ public sealed partial class TourCoordinator : MonoBehaviour
         totalPlannedDistance += plannedDistance;
         status = "Walking to " + (map.TryGetPoi(target, out var poi) && !string.IsNullOrEmpty(poi.displayName)
             ? poi.displayName : target);
+        WalkingToPoi?.Invoke(target, map.TryGetPoi(target, out var p) ? p.displayName : target);
         var entry = new TourSessionLog.Entry
         {
             stateVersion = stateVersion,
@@ -1117,6 +1190,14 @@ public sealed partial class TourCoordinator : MonoBehaviour
         }
 
         GUILayout.Label(status);
+        if (plan != null)
+        {
+            GUILayout.Label("Semantic plan: " + (plan.ModelSource ?? planSource));
+            if (initialFallbackReason != null) GUILayout.Label("Initial plan fallback: " + initialFallbackReason);
+        }
+        if (routeModelSource != null)
+            GUILayout.Label("Route selection: " + routeModelSource +
+                (routeFallbackReason == null ? "" : " (" + routeFallbackReason + ")"));
         if (started)
             GUILayout.Label("Visited: " + string.Join(", ", arrivalOrder));
         if (started && !ended && UsesDynamicSemantics)
@@ -1129,5 +1210,6 @@ public sealed partial class TourCoordinator : MonoBehaviour
         GUILayout.EndArea();
     }
 
-    private float DocumentHeight() => started && !ended && UsesDynamicSemantics ? 185f : started || ended ? 88f : 285f;
+    private float DocumentHeight() => (started && !ended && UsesDynamicSemantics ? 185f : started || ended ? 88f : 285f)
+        + (plan == null ? 0f : 28f) + (routeModelSource == null ? 0f : 48f) + (initialFallbackReason == null ? 0f : 52f);
 }
