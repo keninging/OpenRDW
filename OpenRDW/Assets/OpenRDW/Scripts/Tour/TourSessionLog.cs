@@ -31,6 +31,7 @@ internal sealed class TourSessionLog
         public int rejectedByBudget;
         public int rejectedByPrediction;
         public bool evaluationDeadlineReached;
+        public bool resourceExhausted;
         public string currentPoiId;
         public string selectedCandidateId;
         public string modelSource;
@@ -54,6 +55,13 @@ internal sealed class TourSessionLog
         public string motionMode;
         public string motionModel;
         public float nominalScenarioSpeed;
+        public bool timeLimitEnabled = true;
+        public string[] targetPoiIds;
+        public string[] remainingPoiIds;
+        public float targetPoiCoverage;
+        public string completionReason;
+        public int candidateLimit;
+        public int decisionTimeLimitSeconds;
         public int timeBudgetSeconds;
         public int randomSeed;
         public double riskWeight;
@@ -137,12 +145,14 @@ internal sealed class TourSessionLog
 
     private readonly string id = Guid.NewGuid().ToString("N");
     private readonly string path;
+    private readonly Action<Entry> addProgress;
     private bool failed;
 
     public string SessionId => id;
 
-    public TourSessionLog(string directory, bool rejectedBeforeStart = false)
+    public TourSessionLog(string directory, bool rejectedBeforeStart = false, Action<Entry> addProgress = null)
     {
+        this.addProgress = addProgress;
         path = Path.Combine(directory, (rejectedBeforeStart ? "RejectedPlan-" : "Tour-") + id + ".jsonl");
     }
 
@@ -151,6 +161,7 @@ internal sealed class TourSessionLog
         if (failed)
             return;
 
+        addProgress?.Invoke(entry);
         entry.sessionId = id;
         entry.eventName = eventName;
         entry.step = step;

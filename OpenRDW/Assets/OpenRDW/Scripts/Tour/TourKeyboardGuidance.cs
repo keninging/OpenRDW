@@ -220,9 +220,9 @@ internal static class TourKeyboardGuidance
             (dualModel && (request.runtime == null || candidate.prediction == null ||
                 candidate.prediction.motionModel != RDWMotionModelIds.ToId(request.runtime.MotionModel) ||
                 !IsFinite(candidate.prediction.estimatedSeconds) || candidate.prediction.estimatedSeconds < 0f ||
-                candidate.prediction.estimatedSeconds > request.task.remainingTimeSeconds)) ||
+                (request.task.timeLimitEnabled && candidate.prediction.estimatedSeconds > request.task.remainingTimeSeconds))) ||
             !TryMeasureOrder(map, request.task.currentPoiId, candidate.visitOrder, out float routeLength) ||
-            routeLength / walkingSpeed > request.task.remainingTimeSeconds ||
+            (request.task.timeLimitEnabled && routeLength / walkingSpeed > request.task.remainingTimeSeconds) ||
             !IsFinite(candidate.routeLengthMeters) ||
             Mathf.Abs(candidate.routeLengthMeters - map.GetRouteLength(request.task.currentPoiId,
                 GetFirstRoute(map, request.task.currentPoiId, candidate.nextPoiId))) > NumericTolerance)

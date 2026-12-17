@@ -55,6 +55,17 @@ public static class MuseumTourPredictionChecks
         configuration.redirectedAvatars = new List<GameObject> { avatar.gameObject };
 
         var snapshot = RDWStateMonitor.Capture(redirection);
+        // A large empty tracking space isolates the time horizon from collisions and resets.
+        configuration.trackingSpacePoints = Square(-5000, 5000);
+        var openSpace = RDWStateMonitor.Capture(redirection);
+        configuration.trackingSpacePoints = Square(-2.5f, 2.5f);
+        IReadOnlyList<Vector2>[] extended = { new[] { new Vector2(200, 200) } };
+        var unlimited = RDWRouteEvaluator.Evaluate(openSpace, extended, 1f, timeLimitEnabled: false);
+        Require(!RDWRouteEvaluator.Evaluate(openSpace, extended, 1f).Feasible &&
+            unlimited.Feasible && unlimited.SimulatedSeconds > 180f, "The time horizon must apply only to timed trials. " + unlimited.Failure);
+        IReadOnlyList<Vector2>[] excessive = { new[] { new Vector2(3000, 3000) } };
+        var exhausted = RDWRouteEvaluator.Evaluate(openSpace, excessive, 1f, timeLimitEnabled: false);
+        Require(!exhausted.Feasible && exhausted.ResourceExhausted, "Step exhaustion must be distinct from disconnection.");
         var settings = new RDWPredictionSettings(10, 2112);
         IReadOnlyList<Vector2>[] shortRoute = { Array.AsReadOnly(new[] { new Vector2(-0.25f, -0.25f) }) };
         IReadOnlyList<Vector2>[] longRoute =

@@ -17,6 +17,7 @@ public sealed class TourPoiDescriptor
 public sealed class TourPlanRequest
 {
     public string intent;
+    public bool timeLimitEnabled = true;
     public int timeBudgetSeconds;
     public string[] requiredPoiIds;
     public string firstPoiId;

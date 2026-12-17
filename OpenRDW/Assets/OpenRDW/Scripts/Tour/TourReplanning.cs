@@ -46,6 +46,14 @@ public static class TourReplanning
         if (!required.SetEquals(order) || !requested.IsSubsetOf(order) || order.Overlaps(visited))
             return false;
 
+        if (!request.task.timeLimitEnabled)
+        {
+            error = "A goal tour update cannot remove an unvisited target.";
+            if (!order.IsSupersetOf(request.currentVisitOrder)) return false;
+            error = null;
+            return true;
+        }
+
         error = "The replan contains a disconnected POI transition.";
         string from = request.currentPoiId;
         double minimumWalkingSeconds = 0;

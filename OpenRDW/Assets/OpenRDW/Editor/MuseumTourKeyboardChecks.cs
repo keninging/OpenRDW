@@ -46,13 +46,14 @@ public static class MuseumTourKeyboardChecks
     }
 
     public static void RunInEditor(string modes, string endpoint, string intent, string firstPoi, int budget,
-        string expectedGuidance = null, bool fullMuseum = false)
+        string expectedGuidance = null, bool fullMuseum = false, bool goalTour = false)
     {
         Require(!EditorApplication.isPlayingOrWillChangePlaymode &&
             SessionState.GetInt(StageKey, 0) == (int)Stage.Idle, "Finish the active Play Mode check first.");
         Require(EditorSceneManager.GetActiveScene().path == MuseumPath, "Open MuseumTour before running the check.");
         SessionState.SetString(EditorArguments + "-openrdwKeyboardEndpoint", endpoint);
         SessionState.SetString(EditorArguments + "-openrdwFullMuseum", fullMuseum ? "true" : "");
+        SessionState.SetString(EditorArguments + "-openrdwGoalTour", goalTour ? "true" : "");
         SessionState.SetString(EditorArguments + "-openrdwKeyboardIntent", intent);
         SessionState.SetString(EditorArguments + "-openrdwKeyboardFirstPoi", firstPoi);
         SessionState.SetString(EditorArguments + "-openrdwKeyboardBudget", budget.ToString());
@@ -179,10 +180,15 @@ public static class MuseumTourKeyboardChecks
         if (endpoint == null || HasArgument("-openrdwKeyboardFast"))
             Time.captureFramerate = 60;
         KeyboardController.TestInput = ReadSyntheticKey;
-        Require(HasArgument("-openrdwFullMuseum") ? coordinator.BeginTour(intent, budget, endpoint != null, Mode) :
-            coordinator.BeginTour(intent, budget, endpoint != null, Mode,
-                MuseumTourExperimentChecks.CrossHallExhibits, MuseumTourExperimentChecks.CrossHallRequired),
-            "The production Keyboard start request was rejected.");
+        bool full = HasArgument("-openrdwFullMuseum");
+        bool started = HasArgument("-openrdwGoalTour")
+            ? full ? coordinator.BeginGoalTour(intent, endpoint != null, Mode) :
+                coordinator.BeginGoalTour(intent, endpoint != null, Mode,
+                    MuseumTourExperimentChecks.CrossHallExhibits, MuseumTourExperimentChecks.CrossHallRequired)
+            : full ? coordinator.BeginTour(intent, budget, endpoint != null, Mode) :
+                coordinator.BeginTour(intent, budget, endpoint != null, Mode,
+                    MuseumTourExperimentChecks.CrossHallExhibits, MuseumTourExperimentChecks.CrossHallRequired);
+        Require(started, "The production Keyboard start request was rejected.");
         SessionState.SetInt(StageKey, (int)Stage.Running);
         nextRead = EditorApplication.timeSinceStartup;
     }
@@ -266,6 +272,25 @@ public static class MuseumTourKeyboardChecks
             events.All(entry => entry.sessionId == plan.sessionId), "Keyboard session or event boundary differs.");
         Require(end.endState == 0 && end.tourCompleted && !end.overBudget,
             "Keyboard tour failed: " + end.status);
+        if (HasArgument("-openrdwGoalTour"))
+        {
+            Require(events.All(item => !item.timeLimitEnabled && item.timeBudgetSeconds == 0) &&
+                end.targetPoiCoverage == 1 && end.remainingPoiIds.Length == 0 &&
+                end.completionReason == "all_targets_reached" && new HashSet<string>(plan.targetPoiIds).SetEquals(end.order),
+                "A goal tour lost a target or used a budget.");
+            var choices = events.Where(item => item.eventName == "decision").ToArray();
+            Require(choices.Length == end.order.Length && choices.Select(item => item.poi).SequenceEqual(end.order) &&
+                choices.All(choice => choice.order.Length == choice.remainingPoiIds.Length &&
+                    new HashSet<string>(choice.order).SetEquals(choice.remainingPoiIds) &&
+                    events.Any(item => item.eventName == "candidate" && item.decisionId == choice.decisionId &&
+                        item.order.SequenceEqual(choice.order))), "A decision skipped evaluation or repeated a visited target.");
+            if (Mode == TourExperimentMode.Fixed)
+                Require(choices.First().order.SequenceEqual(end.order), "The fixed suffix changed.");
+            if (Mode == TourExperimentMode.DualModel && plan.intent.StartsWith("MockOrder "))
+                Require(plan.intent.Split(' ').Skip(1).SequenceEqual(end.order) &&
+                    events.Count(item => item.eventName == "guidance_response") == end.order.Length,
+                    "Model 2 did not select each of the requested Mock stops.");
+        }
         Require(end.requiredVisited == end.requiredCount && end.requiredPoiIds.All(poi => end.order.Contains(poi)) &&
             end.order.Distinct().Count() == end.order.Length, "Required POI coverage or visit uniqueness failed.");
         var firstPoi = Argument("-openrdwKeyboardFirstPoi");

@@ -9,6 +9,7 @@ internal sealed class OursRouteOption
 {
     public RDWRouteOptimizer.Candidate Candidate;
     public RDWRoutePrediction NextSegment;
+    public RDWRouteEvaluation[] LegacyProbes;
 }
 
 internal sealed class OursRouteEvaluation
@@ -19,17 +20,29 @@ internal sealed class OursRouteEvaluation
     public int RejectedByPrediction;
     public int RejectedByBudget;
     public bool DeadlineReached;
+    public bool StepLimitReached;
+    public bool ResourceExhausted => DeadlineReached || StepLimitReached || Search?.truncated == true;
+
+    public OursRouteOption SelectLocal() => Options.OrderBy(option => option.Candidate.Cost)
+        .ThenByDescending(option => option.Candidate.Prediction?.MinimumClearance ??
+            option.LegacyProbes?.Min(probe => probe.MinimumClearance) ?? 0f).FirstOrDefault();
 }
 
 internal static class OursRouteEvaluator
 {
     public static List<RDWRouteOptimizer.Route> Build(TourMap map, string from, List<string> remaining,
-        string first, int candidateLimit, out OursCandidateSearch search)
+        string first, int candidateLimit, out OursCandidateSearch search, bool fixedSuffix = false)
     {
         int limit = Mathf.Clamp(candidateLimit, 1, 120);
         var routes = new List<RDWRouteOptimizer.Route>();
         var stats = new OursCandidateSearch { limit = limit };
         search = stats;
+        if (fixedSuffix)
+        {
+            var route = Freeze(remaining.ToArray());
+            if (route != null) { routes.Add(route); stats.generated = 1; }
+            return routes;
+        }
         var starts = remaining.Where(id => (string.IsNullOrEmpty(first) || id == first) &&
             map.TryGetRoute(from, id, out _)).ToArray();
         if (starts.Length == 0) return routes;
@@ -101,32 +114,58 @@ internal static class OursRouteEvaluator
         {
             var segments = new IReadOnlyList<Vector2>[order.Length];
             string origin = from;
+            float length = 0;
             for (int i = 0; i < order.Length; i++)
             {
                 if (!map.TryGetRoute(origin, order[i], out var points)) return null;
                 segments[i] = Array.AsReadOnly(points.ToArray());
+                length += map.GetRouteLength(origin, points);
                 origin = order[i];
             }
-            return new RDWRouteOptimizer.Route((string[])order.Clone(), segments);
+            return new RDWRouteOptimizer.Route((string[])order.Clone(), segments, length);
         }
     }
 
     public static OursRouteEvaluation Evaluate(RDWSnapshot snapshot, List<RDWRouteOptimizer.Route> routes,
         OursCandidateSearch search, RDWPredictionSettings settings, int samples, float remainingSeconds,
-        double weight, double quantile, long deadline, CancellationToken token)
+        double weight, double quantile, long deadline, CancellationToken token,
+        bool timeLimitEnabled = true, TourExperimentMode mode = TourExperimentMode.DualModel)
     {
         var result = new OursRouteEvaluation { Search = search };
         foreach (var route in routes)
         {
             if (token.IsCancellationRequested || Stopwatch.GetTimestamp() >= deadline)
                 break;
-            var full = RDWRouteEvaluator.Predict(snapshot, route.Segments, settings, samples, token, deadline);
+            if (mode == TourExperimentMode.Fixed)
+            {
+                result.Options.Add(new OursRouteOption
+                {
+                    Candidate = new RDWRouteOptimizer.Candidate { Route = route, Cost = route.Length }
+                });
+                continue;
+            }
+            if (mode == TourExperimentMode.LegacyAdaptive)
+            {
+                var probes = RDWRouteEvaluator.BaselineSpeedMultipliers.Select(speed =>
+                    RDWRouteEvaluator.Evaluate(snapshot, route.Segments, speed, timeLimitEnabled, token, deadline)).ToArray();
+                result.StepLimitReached |= probes.Any(probe => probe.ResourceExhausted);
+                if (probes.Any(probe => !probe.Feasible)) { result.RejectedByPrediction++; continue; }
+                result.Options.Add(new OursRouteOption
+                {
+                    Candidate = new RDWRouteOptimizer.Candidate { Route = route, Cost = probes.Average(p => p.ResetCount) },
+                    LegacyProbes = probes
+                });
+                continue;
+            }
+            var full = RDWRouteEvaluator.Predict(snapshot, route.Segments, settings, samples, token, deadline, timeLimitEnabled);
             if (token.IsCancellationRequested || Stopwatch.GetTimestamp() >= deadline) break;
+            result.StepLimitReached |= full.ResourceExhausted;
             if (!full.Feasible) { result.RejectedByPrediction++; continue; }
-            if (full.MaximumSimulatedSeconds > remainingSeconds) { result.RejectedByBudget++; continue; }
-            var next = route.Segments.Length == 1 ? full : RDWRouteEvaluator.Predict(snapshot,
-                new[] { route.Segments[0] }, settings, samples, token, deadline);
+            if (timeLimitEnabled && full.MaximumSimulatedSeconds > remainingSeconds) { result.RejectedByBudget++; continue; }
+            var next = mode != TourExperimentMode.DualModel || route.Segments.Length == 1 ? full :
+                RDWRouteEvaluator.Predict(snapshot, new[] { route.Segments[0] }, settings, samples, token, deadline, timeLimitEnabled);
             if (token.IsCancellationRequested || Stopwatch.GetTimestamp() >= deadline) break;
+            result.StepLimitReached |= next.ResourceExhausted;
             if (!next.Feasible) { result.RejectedByPrediction++; continue; }
             double cvar = RDWRouteOptimizer.CalculateCvar(full.Statistics.ResetCounts, quantile);
             result.Options.Add(new OursRouteOption
@@ -146,8 +185,9 @@ internal static class OursRouteEvaluator
             result.Failure = "Ours route evaluation was cancelled.";
         }
         else if (result.Options.Count == 0)
-            result.Failure = result.DeadlineReached ? "No feasible route was evaluated before the deadline." :
-                "No remaining route passes the configured scenario and budget checks.";
+            result.Failure = result.ResourceExhausted ? "Insufficient resources to validate a complete route." :
+                timeLimitEnabled ? "No remaining route passes the configured scenario and budget checks." :
+                "No complete route passed the physical scenario checks.";
         return result;
     }
 }

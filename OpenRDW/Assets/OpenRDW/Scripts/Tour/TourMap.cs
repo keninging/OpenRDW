@@ -54,7 +54,7 @@ public sealed class TourMap : MonoBehaviour
     }
 
     [SerializeField] private Transform entrance;
-    [SerializeField] private string firstPoiId = "AI_01";
+    [SerializeField] private string firstPoiId = "";
     [SerializeField] private Poi[] exhibits;
     [SerializeField] private RoadNode[] roadNodes;
     [SerializeField] private Connection[] connections;

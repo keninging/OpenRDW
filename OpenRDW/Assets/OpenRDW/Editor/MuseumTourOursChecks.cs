@@ -52,6 +52,7 @@ public static class MuseumTourOursChecks
             var map = MuseumTourGuidanceChecks.CreateMap(root.transform);
             Require(map.TryLoad(out var error), error);
             var task = map.CreateRequest("继续参观科技展品", 120, 1f);
+            CheckGoalTour(map);
             var state = new TourGuidanceState
             {
                 physicalPositionMeters = new TourGuidancePosition(),
@@ -106,6 +107,14 @@ public static class MuseumTourOursChecks
             string json = JsonConvert.SerializeObject(response);
             Require(HttpTourPlanner.ParseGuidance(json, request.schemaVersion) != null, "v3 response must parse.");
             Require(TourKeyboardGuidance.TryResolveResponse(request, response, 5, map, 1f, out _, out error), error);
+            var goal = frozen.CreateRequest();
+            goal.task.timeLimitEnabled = false;
+            goal.task.remainingTimeSeconds = goal.task.timeBudgetSeconds = 0;
+            goal.candidates[0].prediction.estimatedSeconds = 300;
+            Require(TourKeyboardGuidance.TryResolveResponse(goal, response, 5, map, 1f, out _, out error), error);
+            goal.state.inReset = true;
+            Require(!TourKeyboardGuidance.TryResolveResponse(goal, response, 5, map, 1f, out _, out _),
+                "An active Reset cannot accept a goal decision.");
             response.nextPoiId = "C";
             Require(!TourKeyboardGuidance.TryResolveResponse(request, response, 5, map, 1f, out _, out _), "Mismatched next POI accepted.");
             response.nextPoiId = "B";
@@ -145,6 +154,46 @@ public static class MuseumTourOursChecks
             Debug.Log("OURS_CHECKS_PASS v3 contract, Unicode, route-text pairing, immutable snapshots, physical speed and waiting guard. Wire fixture: " + output);
         }
         finally { UnityEngine.Object.DestroyImmediate(root); }
+    }
+
+    private static void CheckGoalTour(TourMap map)
+    {
+        var task = map.CreateRequest("A B C", 0, 1f);
+        task.timeLimitEnabled = false;
+        var ids = new List<string> { "A", "B", "C" };
+        var plan = new TourPlan { theme = "ABC", selectedOptionalPoiIds = new[] { "C" },
+            visitOrder = new[] { "C", "B", "A" } };
+        Require(TourPlanning.TryValidate(map, task, plan, 1, out var error), error);
+        var wire = JObject.Parse(HttpTourPlanner.SerializePlanRequest(task));
+        Require(!(bool)wire["timeLimitEnabled"] && (int)wire["timeBudgetSeconds"] == 0, "Goal protocol differs.");
+        var pinned = OursRouteEvaluator.Build(map, "START", ids, task.firstPoiId, 24, out _);
+        Require(pinned.Count > 0 && pinned.All(r => r.Order[0] == "A"), "Pinned goal branch lost.");
+        task.firstPoiId = "";
+        var routes = OursRouteEvaluator.Build(map, "START", ids, null, 24, out var search);
+        Require(routes.Count == 6 && !search.truncated, "Expected a complete three-goal fixture.");
+        foreach (string first in ids)
+        {
+            var scored = new OursRouteEvaluation();
+            foreach (var route in routes)
+                scored.Options.Add(new OursRouteOption { Candidate = new RDWRouteOptimizer.Candidate
+                    { Route = route, Cost = route.Order[0] == first ? 0 : 1 } });
+            Require(scored.SelectLocal().Candidate.Route.Order[0] == first, "First stop bound to semantic order.");
+        }
+        var afterB = OursRouteEvaluator.Build(map, "B", new List<string> { "A", "C" }, null, 24, out _);
+        Require(afterB.Count == 2 && afterB.All(route => !route.Order.Contains("B")) &&
+            afterB.Any(route => route.Order[0] == "C"), "Unable to change the suffix after B.");
+        var expired = OursRouteEvaluator.Evaluate(null, routes, search, null, 0, 0, 0, 0.8, 0,
+            default, false, TourExperimentMode.Fixed);
+        Require(expired.ResourceExhausted && expired.Options.Count == 0 && expired.RejectedByBudget == 0,
+            "A deadline must not masquerade as a budget or connectivity failure.");
+        var shortest = OursRouteEvaluator.Evaluate(null, routes, search, null, 0, 0, 0, 0.8, long.MaxValue,
+            default, false, TourExperimentMode.Fixed).SelectLocal();
+        Require(shortest.Candidate.Route.Length == routes.Min(r => r.Length), "Fixed did not select minimum distance.");
+        var update = new TourReplanRequest { task = task, currentPoiId = "B", visitedPoiIds = new[] { "B" },
+            remainingRequiredPoiIds = new[] { "A" }, currentVisitOrder = new[] { "A", "C" } };
+        plan.selectedOptionalPoiIds = Array.Empty<string>();
+        plan.visitOrder = new[] { "A" };
+        Require(!TourReplanning.TryValidate(map, update, plan, 1, out _), "Replan dropped selected C.");
     }
 
     private static void CheckPhysicalSpeed()

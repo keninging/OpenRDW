@@ -65,13 +65,33 @@ def summarize_group(sessions, ratings):
     observations = []
     decisions = []
     candidates = []
+    trace = []
     for plan, result, events in sessions:
         trials.append(result)
+        trace.append({
+            "sessionId": plan["sessionId"],
+            "initialVisitOrder": plan["order"],
+            "modelSource": plan.get("modelSource") or plan.get("planSource"),
+            "predictionSettings": {key: plan.get(key) for key in (
+                "motionModel", "nominalScenarioSpeed", "requestedSamples", "randomSeed", "riskWeight",
+                "tailQuantile", "minimumSpeedMultiplier", "maximumSpeedMultiplier", "candidateLimit",
+                "decisionTimeLimitSeconds")},
+            "targetPoiIds": result.get("targetPoiIds"),
+            "remainingPoiIds": result.get("remainingPoiIds"),
+            "targetPoiCoverage": result.get("targetPoiCoverage"),
+            "completionReason": result.get("completionReason") or result.get("status"),
+            "routeSources": [e.get("modelSource") for e in events if e["eventName"] == "segment_committed"],
+            "fallbackReasons": [e["fallbackReason"] for e in events if e.get("fallbackReason")],
+            "truncatedDecisions": [e["decisionId"] for e in events
+                                   if e["eventName"] == "route_search" and e.get("candidatesTruncated")],
+            "resourceLimitedDecisions": [e["decisionId"] for e in events
+                                         if e["eventName"] == "route_search" and e.get("resourceExhausted")],
+        })
         for event in events:
             kind = event["eventName"]
             if kind == "decision":
                 decisions.append(event["elapsedMilliseconds"])
-            elif kind == "candidate" and event.get("reason") in ("", "final", None):
+            elif kind == "candidate" and event.get("reason") in ("", "final", "ours_candidates", None) and event["elapsedMilliseconds"] > 0:
                 candidates.append(event["elapsedMilliseconds"])
             elif kind == "poi_reached" and event.get("predictionObservationCount", 0):
                 paired_expected = event["meanResets"] if event["observedPrediction"] else event["predictedResets"]
@@ -107,6 +127,8 @@ def summarize_group(sessions, ratings):
         "tebrSeconds": sum(trial["tebrSeconds"] * trial["resetIntervalCount"] for trial in trials) / intervals if intervals else None,
         "vdbrMeters": sum(trial["vdbrMeters"] * trial["resetIntervalCount"] for trial in trials) / intervals if intervals else None,
         "tourCompletionRate": len(completed) / len(trials),
+        "meanTargetPoiCoverage": average(trial["targetPoiCoverage"] for trial in trials if "targetPoiCoverage" in trial),
+        "sessionDetails": trace,
         "meanRequiredPoiCoverage": mean(trial["requiredPoiCoverage"] for trial in trials),
         "meanCompletionSimulatedSeconds": average(trial["simulatedSeconds"] for trial in completed),
         "meanCompletionWallSeconds": average(trial["wallSeconds"] for trial in completed),
@@ -129,6 +151,12 @@ def summarize_group(sessions, ratings):
     }
 
 
+def group_key(plan):
+    timed = plan.get("timeLimitEnabled", True)
+    goals = plan["order"] if timed else sorted(plan["targetPoiIds"])
+    return plan["mode"], plan["motionMode"], timed, plan["timeBudgetSeconds"], tuple(goals)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path, help="Folder containing the selected trial JSONL files")
@@ -146,18 +174,17 @@ def main():
             raise ValueError("A coherence rating refers to a session outside the experiment folder.")
         groups = defaultdict(list)
         for session in sessions:
-            plan = session[0]
-            key = (plan["mode"], plan["motionMode"], plan["timeBudgetSeconds"], tuple(plan["order"]))
-            groups[key].append(session)
+            groups[group_key(session[0])].append(session)
         summaries = [
             {
                 "mode": mode,
                 "motionMode": motion,
+                "timeLimitEnabled": timed,
                 "timeBudgetSeconds": budget,
-                "initialVisitOrder": list(order),
+                ("initialVisitOrder" if timed else "initialTargetPoiIds"): list(order),
                 **summarize_group(group, ratings),
             }
-            for (mode, motion, budget, order), group in sorted(groups.items())
+            for (mode, motion, timed, budget, order), group in sorted(groups.items())
         ]
         print(json.dumps({"groups": summaries}, ensure_ascii=False, indent=2, allow_nan=False))
     except (KeyError, OSError, ValueError) as error:

@@ -51,6 +51,18 @@ class MockModel(BaseHTTPRequestHandler):
 
     @staticmethod
     def model_plan(request):
+        task = request.get("task", request)
+        if not task.get("timeLimitEnabled", True):
+            required = request.get("remainingRequiredPoiIds", task["requiredPoiIds"])
+            intent = request.get("userIntent") or task["intent"]
+            named = [poi["id"] for poi in task["pois"] if poi["id"] in intent or
+                     (poi.get("name") and poi["name"] in intent)]
+            order = list(dict.fromkeys(required + request.get("currentVisitOrder", []) +
+                                       request.get("userRequestedPoiIds", []) + named))
+            order = [poi for poi in order if poi not in request.get("visitedPoiIds", [])]
+            if not order and "visitedPoiIds" not in request:
+                order.append(task["pois"][0]["id"])
+            return order, [poi for poi in order if poi not in required]
         if "visitedPoiIds" not in request:
             if request["firstPoiId"] == "":
                 required = request["requiredPoiIds"]
@@ -105,6 +117,13 @@ class MockModel(BaseHTTPRequestHandler):
         }
         if request["schemaVersion"] == server.OURS_GUIDANCE_VERSION:
             selected = request["candidates"][0]
+            if intent.startswith("MockOrder "):
+                for poi in intent.split()[1:]:
+                    match = next((item for item in request["candidates"] if item["nextPoiId"] == poi), None)
+                    if match:
+                        selected = match
+                        break
+                result["selectedCandidateId"] = selected["id"]
             result["nextPoiId"] = selected["nextPoiId"]
             result["semanticGuidance"] = "接下来前往“" + selected["name"] + "”展区。"
             if intent == "GuidanceWrongPoi":

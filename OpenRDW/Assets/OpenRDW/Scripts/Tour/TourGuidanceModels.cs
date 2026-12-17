@@ -40,6 +40,7 @@ public sealed class TourGuidanceTask
     public string[] visitedPoiIds = Array.Empty<string>();
     public string[] remainingPoiIds = Array.Empty<string>();
     public TourGuidanceTransition[] allowedTransitions = Array.Empty<TourGuidanceTransition>();
+    public bool timeLimitEnabled = true;
     public int timeBudgetSeconds;
     public float remainingTimeSeconds;
 }

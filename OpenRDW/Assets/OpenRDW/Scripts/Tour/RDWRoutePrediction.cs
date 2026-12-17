@@ -54,6 +54,7 @@ public sealed class RDWRoutePrediction
 {
     public bool Feasible => Failure == null;
     public string Failure { get; }
+    public bool ResourceExhausted { get; }
     public int RequestedSampleCount { get; }
     public IReadOnlyList<float> SampleSpeedMultipliers { get; }
     public IReadOnlyList<RDWRouteEvaluation> Samples { get; }
@@ -85,6 +86,7 @@ public sealed class RDWRoutePrediction
             Statistics = new RDWResetStatistics(samples.Select(sample => sample.ResetCount).ToArray());
 
         var evaluations = baseline.Concat(samples);
+        ResourceExhausted = evaluations.Any(sample => sample.ResourceExhausted);
         MinimumClearance = evaluations.Select(sample => sample.MinimumClearance).DefaultIfEmpty(float.NaN).Min();
         MaximumSimulatedSeconds = evaluations.Select(sample => sample.SimulatedSeconds).DefaultIfEmpty(0f).Max();
         ElapsedMilliseconds = elapsedMilliseconds;

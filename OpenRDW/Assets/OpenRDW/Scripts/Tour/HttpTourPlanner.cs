@@ -148,7 +148,7 @@ public static class HttpTourPlanner
         }
         var graph = JObject.FromObject(new
         {
-            graphFormat = "tour-matrix.v1", task.intent, task.timeBudgetSeconds, task.firstPoiId,
+            graphFormat = "tour-matrix.v1", task.intent, task.timeLimitEnabled, task.timeBudgetSeconds, task.firstPoiId,
             task.requiredPoiIds, pois = task.pois.Select(p => new { p.id, p.name, p.description, p.tags }),
             travelSeconds = seconds
         });

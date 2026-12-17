@@ -279,7 +279,8 @@ namespace DigitalMuseum.Tour
             if (currentState == HmdHudState.Inactive || currentState == HmdHudState.Intro)
             {
                 mainTitle.text = theme;
-                mainBody.text = $"本次导览主题：{theme}\n\n请稍候，实验员将为您开始导览。";
+                mainBody.text = (coordinator.IsGoalTour ? "不限时，按目标完成\n" : "") +
+                    coordinator.ProgressText + "\n请稍候，实验员将为您开始导览。";
                 currentState = HmdHudState.PlanReady;
             }
         }
@@ -290,7 +291,7 @@ namespace DigitalMuseum.Tour
 
             // Move to walking state, show route info
             mainTitle.text = "导览进行中";
-            mainBody.text = "正在前往第一个展品…";
+            mainBody.text = coordinator.ProgressText + "\n正在选择第一站…";
             currentState = HmdHudState.Walking;
         }
 
@@ -301,7 +302,8 @@ namespace DigitalMuseum.Tour
                 mainTitle.text = "导览进行中";
                 currentState = HmdHudState.Walking;
             }
-            mainBody.text = $"前往：{displayName}";
+            if (arrivalPanel != null) arrivalPanel.SetActive(false);
+            mainBody.text = coordinator.ProgressText + "\n前往 " + displayName;
             UpdateDirectionArrowVisibility(true);
         }
 
@@ -314,7 +316,7 @@ namespace DigitalMuseum.Tour
             {
                 arrivalPanel.SetActive(true);
                 arrivalTitle.text = $"已到达 {displayName}";
-                arrivalBody.text = "正在加载展品详情...";
+                arrivalBody.text = coordinator.ProgressText;
             }
 
             // Hide direction arrow
@@ -357,9 +359,9 @@ namespace DigitalMuseum.Tour
 
         private void OnAwaitingRouteDecision()
         {
-            if (currentState == HmdHudState.Walking)
+            if (currentState == HmdHudState.Walking || currentState == HmdHudState.PoiArrival)
             {
-                mainBody.text = "正在规划路线…";
+                mainBody.text = coordinator.ProgressText + "\n正在规划路线…";
                 currentState = HmdHudState.AwaitingDecision;
             }
         }
@@ -404,7 +406,7 @@ namespace DigitalMuseum.Tour
                 }
 
                 // Restore arrow if we have a current target
-                if (coordinator != null && coordinator.IsStarted && !coordinator.IsAwaitingRouteDecision)
+                if (coordinator != null && coordinator.CurrentTargetPoiId != null && !coordinator.IsAwaitingRouteDecision)
                 {
                     UpdateDirectionArrowVisibility(true);
                 }

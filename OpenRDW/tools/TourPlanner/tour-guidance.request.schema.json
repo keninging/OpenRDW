@@ -33,9 +33,13 @@
             }
           }
         },
-        "timeBudgetSeconds": { "type": "integer", "minimum": 1 },
+        "timeLimitEnabled": { "type": "boolean", "default": true },
+        "timeBudgetSeconds": { "type": "integer", "minimum": 0 },
         "remainingTimeSeconds": { "type": "number", "minimum": 0 }
-      }
+      },
+      "if": { "required": ["timeLimitEnabled"], "properties": { "timeLimitEnabled": { "const": false } } },
+      "then": { "properties": { "timeBudgetSeconds": { "const": 0 }, "remainingTimeSeconds": { "const": 0 } } },
+      "else": { "properties": { "timeBudgetSeconds": { "minimum": 1 } } }
     },
     "state": {
       "type": "object",

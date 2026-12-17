@@ -30,11 +30,13 @@ public static class RDWRouteOptimizer
     {
         public readonly string[] Order;
         public readonly IReadOnlyList<Vector2>[] Segments;
+        public readonly float Length;
 
-        public Route(string[] order, IReadOnlyList<Vector2>[] segments)
+        public Route(string[] order, IReadOnlyList<Vector2>[] segments, float length = 0f)
         {
             Order = order;
             Segments = segments;
+            Length = length;
         }
     }
 

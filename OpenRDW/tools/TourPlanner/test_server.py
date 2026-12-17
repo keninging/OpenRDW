@@ -312,6 +312,67 @@ class TourPlannerIntegrationTests(unittest.TestCase):
             self.provider.reply = (200, content, 0)
             self.assertEqual(self.post("/tour/guidance", request)[0], 502)
 
+    def test_goal_plan_is_a_set_even_if_preference_is_disconnected_or_first_is_pinned(self):
+        request = dict(initial_request(), timeLimitEnabled=False, timeBudgetSeconds=0)
+        plan = model_plan(*reversed(REQUIRED))
+        self.provider.reply = (200, json.dumps(plan), 0)
+        self.assertEqual(self.post("/tour/plan", request), (200, plan))
+        self.assertEqual(self.provider.last_request[1]["messages"][0]["content"], server.GOAL_SYSTEM_PROMPT)
+        self.assertEqual(self.post("/tour/plan", initial_request())[0], 502)
+        for invalid in (model_plan("AI_01"), model_plan(*REQUIRED, "AI_01"),
+                        model_plan(*REQUIRED, "unknown", optional=["unknown"])):
+            self.provider.reply = (200, json.dumps(invalid), 0)
+            self.assertEqual(self.post("/tour/plan", request)[0], 502)
+
+    def test_zero_budget_requires_explicit_boolean_false(self):
+        task = dict(initial_request(), timeBudgetSeconds=0)
+        self.assertFalse(server.validate_request(task))
+        for enabled in (0, "false", None, True):
+            self.assertFalse(server.validate_request(dict(task, timeLimitEnabled=enabled)))
+        self.assertFalse(server.validate_request(dict(initial_request(), timeLimitEnabled=False)))
+        self.assertTrue(server.validate_request(dict(initial_request(), timeLimitEnabled=True)))
+        self.assertTrue(server.validate_request(dict(task, timeLimitEnabled=False)))
+
+    def test_goal_replan_cannot_discard_a_selected_optional(self):
+        request = replan_request()
+        request["task"].update(timeLimitEnabled=False, timeBudgetSeconds=0)
+        request.update(remainingTimeSeconds=0, userRequestedPoiIds=[], reason="sustained_reset_risk")
+        request["currentVisitOrder"].append("HISTORY_01")
+        self.assertEqual(self.post("/tour/replan", request)[0], 200)
+        self.assertEqual(self.provider.last_request[1]["messages"][0]["content"], server.GOAL_UPDATE_PROMPT)
+        self.provider.reply = (200, json.dumps(model_plan("ROBOT_01", "SPACE_01")), 0)
+        self.assertEqual(self.post("/tour/replan", request)[0], 502)
+
+    def test_goal_guidance_ignores_time_but_requires_full_coverage_and_connected_orders(self):
+        request = ours_guidance_request()
+        task = request["semanticPlan"]
+        task.update(timeLimitEnabled=False, timeBudgetSeconds=0, remainingTimeSeconds=0,
+                    requiredPoiIds=list(POIS[:3]))
+        for candidate in request["candidates"]:
+            candidate["prediction"]["estimatedSeconds"] = 360
+            candidate["evaluation"]["remainingTour"]["estimatedSeconds"] = 360
+        self.provider.reply = (200, json.dumps(ours_model_response(request)), 0)
+        self.assertEqual(self.post("/tour/guidance", request)[0], 200)
+        task["remainingTimeSeconds"] = 1
+        self.assertEqual(self.post("/tour/guidance", request)[0], 400)
+        task["remainingTimeSeconds"] = 0
+        task["requiredPoiIds"].remove("SPACE_01")
+        self.assertEqual(self.post("/tour/guidance", request)[0], 400)
+        request["context"]["plan"]["selectedOptionalPoiIds"] = ["SPACE_01"]
+        for item in request["candidates"]:
+            item["required"] = item["nextPoiId"] in task["requiredPoiIds"]
+        self.assertEqual(self.post("/tour/guidance", request)[0], 200)
+        task["allowedTransitions"] = []
+        self.assertEqual(self.post("/tour/guidance", request)[0], 400)
+
+    def test_goal_summary_groups_by_target_set_and_preserves_legacy_groups(self):
+        from summarize_experiments import group_key
+        plan = dict(order=["B", "A"], mode="Fixed", motionMode="Keyboard", timeBudgetSeconds=120)
+        self.assertEqual(group_key(plan), group_key(dict(plan, timeLimitEnabled=True)))
+        unlimited = dict(plan, timeBudgetSeconds=0, timeLimitEnabled=False, targetPoiIds=["A", "B"])
+        self.assertEqual(group_key(unlimited), group_key(dict(unlimited, order=["A", "B"], targetPoiIds=["B", "A"])))
+        self.assertNotEqual(group_key(plan), group_key(unlimited))
+
     def test_initial_endpoint_preserves_original_contract(self):
         request = initial_request()
         plan = model_plan(*REQUIRED)
@@ -358,8 +419,25 @@ class TourPlannerIntegrationTests(unittest.TestCase):
             self.assertEqual(reply.getheader("X-Tour-Model-Source"), "127.0.0.1/mock-model")
         finally:
             connection.close()
-        task["pois"][0]["description"] = "x" * server.request_limit_bytes("/tour/plan")
-        self.assertEqual(self.post("/tour/plan", task)[0], 413)
+
+    def test_oversized_upload_returns_413_without_forwarding_or_waiting_for_body(self):
+        for path in server.REQUEST_LIMIT_KIB:
+            limit = server.request_limit_bytes(path)
+            with self.subTest(path=path):
+                for _ in range(5):
+                    status, reply = self.post(path, {"payload": "x" * limit})
+                    self.assertEqual(status, 413)
+                    self.assertIn(str(limit), reply["error"])
+                connection = HTTPConnection("127.0.0.1", self.service.server_port, timeout=2)
+                try:
+                    connection.request("POST", path, headers={
+                        "Content-Type": "application/json", "Content-Length": str(limit + 1)})
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, 413)
+                    self.assertIn(str(limit), json.loads(response.read())["error"])
+                finally:
+                    connection.close()
+        self.assertIsNone(self.provider.last_request)
 
     def test_replan_endpoint_accepts_requested_optional_and_forwards_risk(self):
         request = replan_request()

@@ -83,6 +83,9 @@ python -B tools/TourPlanner/mock_experiment_provider.py --port 8766
 `GuidanceProviderFailure`、`GuidanceTimeout` 可用于异常检查。模拟服务用于验证通信和控制闭环，
 不能作为真实模型语义质量或 HMD 实机通过的证据。
 
+2026-12-16 的真实服务 Keyboard 多站验收记录及限制见
+[实施与验收记录](../../docs/development/OURS_IMPLEMENTATION_ACCEPTANCE.md#真实模型联调)。该次日志中的 Model 1 和三次 Model 2 响应来自配置的真实提供方，目标全部到达。该结果不覆盖 HMD 实机和超过 120 / 180 秒的长时运行。
+
 ```powershell
 python -B -m unittest discover -s tools/TourPlanner -p test_server.py -v
 ```

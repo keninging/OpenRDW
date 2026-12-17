@@ -63,13 +63,21 @@ internal static class TourPlanning
             plan.visitOrder == null || plan.visitOrder.Length == 0)
             return false;
 
-        if (!string.IsNullOrEmpty(request.firstPoiId) && plan.visitOrder[0] != request.firstPoiId)
+        if (request.timeLimitEnabled && !string.IsNullOrEmpty(request.firstPoiId) && plan.visitOrder[0] != request.firstPoiId)
         {
             error = $"The tour must start at the fixed first exhibit '{request.firstPoiId}'.";
             return false;
         }
 
         var expected = new HashSet<string>(request.requiredPoiIds, StringComparer.Ordinal);
+        if (expected.Count != request.requiredPoiIds.Length ||
+            Array.Exists(request.requiredPoiIds, id => !map.TryGetPoi(id, out _) ||
+                !Array.Exists(request.pois, poi => poi.id == id)) ||
+            (!string.IsNullOrEmpty(request.firstPoiId) && !expected.Contains(request.firstPoiId)))
+        {
+            error = "Invalid required or fixed first exhibit.";
+            return false;
+        }
         foreach (var id in plan.selectedOptionalPoiIds)
         {
             if (!map.TryGetPoi(id, out _) || !Array.Exists(request.pois, poi => poi.id == id) || !expected.Add(id))
@@ -88,6 +96,7 @@ internal static class TourPlanning
                 error = $"The visit order has an unexpected or repeated exhibit '{id}'.";
                 return false;
             }
+            if (!request.timeLimitEnabled) continue;
             if (!map.TryGetRoute(from, id, out var points))
             {
                 error = $"No route from '{from}' to exhibit '{id}'.";
@@ -104,7 +113,7 @@ internal static class TourPlanning
             return false;
         }
 
-        if (!(speed > 0) || float.IsInfinity(speed) || length / speed > request.timeBudgetSeconds)
+        if (request.timeLimitEnabled && (!(speed > 0) || float.IsInfinity(speed) || length / speed > request.timeBudgetSeconds))
         {
             error = "The estimated walking time exceeds the requested budget.";
             return false;
@@ -119,6 +128,22 @@ internal static class TourPlanning
         if (map == null || request?.requiredPoiIds == null ||
             speed <= 0f || float.IsNaN(speed) || float.IsInfinity(speed))
             return null;
+
+        if (!request.timeLimitEnabled)
+        {
+            // A local plan keeps all explicit goals and any exhibits named in the request.
+            var optional = new List<string>();
+            foreach (var poi in request.pois)
+                if (!Array.Exists(request.requiredPoiIds, id => id == poi.id) &&
+                    (request.intent.Contains(poi.id) || (!string.IsNullOrEmpty(poi.name) && request.intent.Contains(poi.name))))
+                    optional.Add(poi.id);
+            if (request.requiredPoiIds.Length == 0 && optional.Count == 0 && request.pois.Length > 0)
+                optional.Add(request.pois[0].id);
+            var goals = new List<string>(request.requiredPoiIds);
+            goals.AddRange(optional);
+            return new TourPlan { theme = "Local goal tour", selectedOptionalPoiIds = optional.ToArray(),
+                visitOrder = goals.ToArray() };
+        }
 
         if (request.requiredPoiIds.Length == 0)
         {
